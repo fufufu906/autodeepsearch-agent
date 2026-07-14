@@ -320,6 +320,18 @@ class DeepResearchAgent:
             todo_items=final.get("todo_items", []),
         )
 
+    async def arun(self, topic: str) -> SummaryStateOutput:
+        graph = self._build_graph()
+        initial: SummaryState = _make_initial_state(topic)
+
+        final = await graph.ainvoke(initial)
+
+        return SummaryStateOutput(
+            running_summary=final.get("running_summary") or "",
+            report_markdown=final.get("structured_report"),
+            todo_items=final.get("todo_items", []),
+        )
+
 
     async def run_stream(self, topic: str) -> AsyncIterator[dict[str, Any]]:
         graph = self._build_graph()
