@@ -170,13 +170,20 @@ def create_app()-> FastAPI:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         async def event_iterator() -> AsyncIterator[str]:
+            done_sent = False
             try:
                 async for event in agent.run_stream(payload.topic):
+                    if event.get("types") == "done":
+                        done_sent = True
                     yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
             except Exception as exc:  # pragma: no cover - defensive guardrail
                 logger.exception("Streaming research failed")
                 error_payload = {"types": "error", "detail": str(exc)}
                 yield f"data: {json.dumps(error_payload, ensure_ascii=False)}\n\n"
+            finally:
+                if not done_sent:
+                    done_payload = {"types": "done"}
+                    yield f"data: {json.dumps(done_payload, ensure_ascii=False)}\n\n"
 
         return StreamingResponse(
             event_iterator(),

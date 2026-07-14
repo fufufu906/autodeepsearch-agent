@@ -7,7 +7,9 @@ from src1.config import Configuration
 from src1.utils import get_config_value, format_sources, deduplicate_and_format_sources
 
 logger = logging.getLogger(__name__)
-MAX_TOKENS_PER_SOURCE = 2000
+MAX_RESULTS = 5
+MAX_TOKENS_PER_SOURCE = 800
+MAX_CONTEXT_CHARS = 16_000
 _GLOBAL_SEARCH_TOOL = SearchTool(backend="hybrid")
 
 
@@ -31,7 +33,7 @@ def dispatch_search(
                 "backend": search_api,
                 "mode": "structured",
                 "fetch_full_page": config.fetch_full_page,
-                "max_results": 5,
+                "max_results": MAX_RESULTS,
                 "max_tokens_per_source": MAX_TOKENS_PER_SOURCE,
                 "loop_count": loop_count,
             }
@@ -98,5 +100,8 @@ def prepare_research_context(
 
     if answer_text:
         context = f"AI直接答案：\n{answer_text}\n\n{context}"
+
+    if len(context) > MAX_CONTEXT_CHARS:
+        context = f"{context[:MAX_CONTEXT_CHARS]}\n\n[上下文已截断]"
 
     return sources_summary, context

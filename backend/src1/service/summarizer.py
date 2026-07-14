@@ -107,6 +107,12 @@ class SummarizationService:
 
     def _build_prompt(self, state: Any, task: TodoItem, context: str) -> str:
         """构建两种模式共享的总结提示."""
+        note_guidance = ""
+        if self._config.enable_notes and self._config.use_tool_calling:
+            note_guidance = (
+                f"{build_note_guidance(task)}\n"
+                "请先同步笔记，再返回 Markdown 总结。\n"
+            )
 
         return (
             f"任务主题：{state.research_topic}\n"
@@ -114,8 +120,8 @@ class SummarizationService:
             f"任务目标：{task.intent}\n"
             f"检索查询：{task.query}\n"
             f"任务上下文：\n{context}\n"
-            f"{build_note_guidance(task)}\n"
-            "请按照以上协作要求先同步笔记，然后返回一份面向用户的 Markdown 总结（仍遵循任务总结模板）。"
+            f"{note_guidance}"
+            "请返回一份面向用户的 Markdown 总结（仍遵循任务总结模板）。"
         )
 
 
