@@ -32,3 +32,4 @@ Thumbs.db
 
 # --- Runtime logs ---
 startup*.log
+backend/artifacts/e2e/
