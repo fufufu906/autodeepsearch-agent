@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
 from typing import Any, cast
@@ -15,9 +16,9 @@ from hello_agents import (
     ToolRegistry,
 )
 from hello_agents.tools import NoteTool
+from langgraph.config import get_stream_writer
 from langgraph.constants import END, START
 from langgraph.graph import StateGraph
-from langgraph.config import get_stream_writer
 from langgraph.types import Send
 
 from src1.config import Configuration
@@ -34,9 +35,19 @@ from src1.service.summarizer import SummarizationService
 from src1.service.tool_events import ToolCallTracker
 
 try:
-    from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type
+    from tenacity import (
+        retry,
+        retry_if_exception_type,
+        stop_after_attempt,
+        wait_exponential,
+    )
 except ModuleNotFoundError:
-    from src1.tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type
+    from src1.tenacity import (
+        retry,
+        retry_if_exception_type,
+        stop_after_attempt,
+        wait_exponential,
+    )
 
 network_retry_policy = retry(
     stop=stop_after_attempt(3),
@@ -77,20 +88,47 @@ class _SafeStreamingHelloAgentsLLM(HelloAgentsLLM):
                 raise
             raise HelloAgentsException(f"LLM调用失败: {exc}") from exc
 
+
 logger = logging.getLogger(__name__)
+
+
+async def _consume_stream_queue(
+    queue: asyncio.Queue[tuple[str, Any]],
+    timeout: float,
+) -> AsyncIterator[tuple[str, Any]]:
+    """Yield stream messages until completion under one absolute deadline."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+
+    while True:
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            raise TimeoutError(f"stream exceeded {timeout:g} seconds")
+
+        try:
+            item = await asyncio.wait_for(queue.get(), timeout=remaining)
+        except asyncio.TimeoutError as exc:
+            raise TimeoutError(f"stream exceeded {timeout:g} seconds") from exc
+
+        yield item
+        if item[0] in {"done", "error"}:
+            return
 
 
 # ── state proxy ──────────────────────────────────────────────────────────────
 class _StateProxy:
     """为了与服务层兼容，提供状态字典的属性访问视图。
-现有服务（Planner、Summarizer、Reporter）需要 ``state.field`` 属性访问。
-此代理将 LangGraph 的 ``TypedDict`` 状态桥接到该接口，无需复制
+    现有服务（Planner、Summarizer、Reporter）需要 ``state.field`` 属性访问。
+    此代理将 LangGraph 的 ``TypedDict`` 状态桥接到该接口，无需复制
     """
 
     _data: dict[str, Any]
-    #不用复制任何内存、不破坏 LangGraph 的底层字典结构，让原本只支持方括号的字典，瞬间支持“点号”读写。
+
+    # 不用复制任何内存、不破坏 LangGraph 的底层字典结构，让原本只支持方括号的字典，瞬间支持“点号”读写。
     def __init__(self, data: dict[str, Any]) -> None:
-        object.__setattr__(self, "_data", data)#防止“无限递归死循环（Infinite Recursion）”导致程序硬崩溃
+        object.__setattr__(
+            self, "_data", data
+        )  # 防止“无限递归死循环（Infinite Recursion）”导致程序硬崩溃
 
     def __getattr__(self, name: str) -> Any:
         if name == "_data":
@@ -186,7 +224,7 @@ class DeepResearchAgent:
                 llm_kwargs["api_key"] = self.config.llm_api_key
         return _SafeStreamingHelloAgentsLLM(**llm_kwargs)
 
-    #将一个普通的“纯文本聊天大模型（LLM）”包装成一个“具备人设（System Prompt）、具备工具箱（Tool Registry）且具备行为监控（Listener）”的真正智能体（Agent）。
+    # 将一个普通的“纯文本聊天大模型（LLM）”包装成一个“具备人设（System Prompt）、具备工具箱（Tool Registry）且具备行为监控（Listener）”的真正智能体（Agent）。
     def _create_tool_aware_agent(
         self, *, name: str, system_prompt: str
     ) -> ToolAwareSimpleAgent:
@@ -232,7 +270,9 @@ class DeepResearchAgent:
     ) -> dict[str, Any] | None:
         if not self.note_tool or not report or not report.strip():
             return None
-        note_title = f"研究报告：{state.get('research_topic', '')}".strip() or "研究报告"
+        note_title = (
+            f"研究报告：{state.get('research_topic', '')}".strip() or "研究报告"
+        )
         tags = ["deep_research", "report"]
         content = report.strip()
         note_id = self._find_existing_report_note_id(state)
@@ -279,7 +319,7 @@ class DeepResearchAgent:
             payload["note_path"] = note_path
         return payload
 
-    #利用一切线索，去追溯和拦截之前可能已经诞生过的研报 note_id。
+    # 利用一切线索，去追溯和拦截之前可能已经诞生过的研报 note_id。
     # 如果找到了，就意味着不需要创建新文件，直接进行覆盖更新（Update），
     # 从而完美避免了在用户磁盘中产生一堆重复的“套娃”垃圾报告文件。
     def _find_existing_report_note_id(self, state: SummaryState) -> str | None:
@@ -311,14 +351,7 @@ class DeepResearchAgent:
 
     # ── public API ────────────────────────────────────────────────────────
     def run(self, topic: str) -> SummaryStateOutput:
-        graph = self._build_graph()
-        initial: SummaryState = _make_initial_state(topic)
-        final = graph.invoke(initial)  # type: ignore
-        return SummaryStateOutput(
-            running_summary=final.get("running_summary") or "",
-            report_markdown=final.get("structured_report"),
-            todo_items=final.get("todo_items", []),
-        )
+        return asyncio.run(self.arun(topic))
 
     async def arun(self, topic: str) -> SummaryStateOutput:
         graph = self._build_graph()
@@ -331,7 +364,6 @@ class DeepResearchAgent:
             report_markdown=final.get("structured_report"),
             todo_items=final.get("todo_items", []),
         )
-
 
     async def run_stream(self, topic: str) -> AsyncIterator[dict[str, Any]]:
         graph = self._build_graph()
@@ -361,7 +393,7 @@ class DeepResearchAgent:
         return builder.compile()
 
     # ── node: planner ─────────────────────────────────────────────────────
-    #利用大模型的规划能力（Planner），
+    # 利用大模型的规划能力（Planner），
     # 把用户输入的研究课题，拆解为一组并发子任务链（todo_items），
     # 并通过异步 SSE 流（writer）将这一大局规划卡片一秒推向前端
     async def _planner_node(self, state: SummaryState) -> dict[str, Any]:
@@ -378,16 +410,20 @@ class DeepResearchAgent:
             task.stream_token = f"task_{task.id}"
             task.status = "pending"
 
-        writer({"sse": {
-            "types": "todo_list",
-            "tasks": [self._serialize_task(t) for t in todo_items],
-            "step": 0,
-        }})
+        writer(
+            {
+                "sse": {
+                    "types": "todo_list",
+                    "tasks": [self._serialize_task(t) for t in todo_items],
+                    "step": 0,
+                }
+            }
+        )
 
         return {"todo_items": todo_items}
 
     # ── conditional edge: fan-out via Send ────────────────────────────────
-    #清点前一步规划专家生产出的所有子任务链，
+    # 清点前一步规划专家生产出的所有子任务链，
     # 利用 LangGraph 独有的 Send 机制，
     # 同时并发（Map 阶段）发射给下游的网页搜索与总结节点
     def _continue_to_search(self, state: SummaryState) -> list[Send]:
@@ -396,24 +432,30 @@ class DeepResearchAgent:
             fallback = self.Planner.create_fallback_task(cast(Any, _StateProxy(state)))  # type: ignore
             fallback.stream_token = "task_fallback"
             fallback.status = "pending"
-            return [Send("search_and_summarize", {
-                "_current_task": fallback,
-                "_task_step": 0,
-            })]
+            return [
+                Send(
+                    "search_and_summarize",
+                    {
+                        "_current_task": fallback,
+                        "_task_step": 0,
+                    },
+                )
+            ]
         return [
-            Send("search_and_summarize", {
-                "_current_task": task,
-                "_task_step": index,
-            })
+            Send(
+                "search_and_summarize",
+                {
+                    "_current_task": task,
+                    "_task_step": index,
+                },
+            )
             for index, task in enumerate(tasks, start=1)
         ]
 
     # ── node: search & summarize (runs concurrently via Send) ─────────────
-    #报告进度 -> 并发搜索 -> 异常熔断 -> 组装上下文 -> 跨线程流式大模型摘要 -> 状态落盘。
-    async def _search_and_summarize_node(
-        self, state: SummaryState
-    ) -> dict[str, Any]:
-        writer = get_stream_writer()#SSE（Server-Sent Events）流式对讲机
+    # 报告进度 -> 并发搜索 -> 异常熔断 -> 组装上下文 -> 跨线程流式大模型摘要 -> 状态落盘。
+    async def _search_and_summarize_node(self, state: SummaryState) -> dict[str, Any]:
+        writer = get_stream_writer()  # SSE（Server-Sent Events）流式对讲机
         task: TodoItem = cast(TodoItem, state["_current_task"])
         step = state.get("_task_step", task.id)
         stoken = task.stream_token or ""
@@ -421,17 +463,21 @@ class DeepResearchAgent:
         try:
             # ---  task_status: in_progress ---
             task.status = "in_progress"
-            writer({"sse": {
-                "types": "task_status",
-                "task_id": task.id,
-                "status": "in_progress",
-                "title": task.title,
-                "intent": task.intent,
-                "note_id": task.note_id,
-                "note_path": task.note_path,
-                "step": step,
-                "stream_token": stoken,
-            }})
+            writer(
+                {
+                    "sse": {
+                        "types": "task_status",
+                        "task_id": task.id,
+                        "status": "in_progress",
+                        "title": task.title,
+                        "intent": task.intent,
+                        "note_id": task.note_id,
+                        "note_path": task.note_path,
+                        "step": step,
+                        "stream_token": stoken,
+                    }
+                }
+            )
 
             # --- search (blocking → thread) ---
             @network_retry_policy
@@ -441,13 +487,16 @@ class DeepResearchAgent:
                 )
 
             try:
-                search_result, notices, answer_text, backend = (
-                    await asyncio.to_thread(_safe_search)
+                search_result, notices, answer_text, backend = await asyncio.to_thread(
+                    _safe_search
                 )
             except Exception as exc:
                 logger.error("Task %d search failed after retries: %s", task.id, exc)
                 search_result, notices, answer_text, backend = (
-                    None, [f"搜索接口异常: {exc}"], "", "unknown"
+                    None,
+                    [f"搜索接口异常: {exc}"],
+                    "",
+                    "unknown",
                 )
 
             task.notices = notices
@@ -459,34 +508,41 @@ class DeepResearchAgent:
 
             for notice in notices:
                 if notice:
-                    writer({"sse": {
-                        "types": "status",
-                        "message": notice,
-                        "task_id": task.id,
-                        "step": step,
-                        "stream_token": stoken,
-                    }})
+                    writer(
+                        {
+                            "sse": {
+                                "types": "status",
+                                "message": notice,
+                                "task_id": task.id,
+                                "step": step,
+                                "stream_token": stoken,
+                            }
+                        }
+                    )
 
             # --- empty-result guard ---
-            #以直接将状态标为 skipped（已跳过），并提前 return 退出当前节点。
+            # 以直接将状态标为 skipped（已跳过），并提前 return 退出当前节点。
             if not search_result or not search_result.get("results"):
                 task.status = "skipped"
                 for ev in self._drain_tool_events(state, step=step):
                     ev.setdefault("stream_token", stoken)
                     writer({"sse": ev})
-                writer({"sse": {
-                    "types": "task_status",
-                    "task_id": task.id,
-                    "status": "skipped",
-                    "title": task.title,
-                    "intent": task.intent,
-                    "note_id": task.note_id,
-                    "note_path": task.note_path,
-                    "step": step,
-                    "stream_token": stoken,
-                }})
+                writer(
+                    {
+                        "sse": {
+                            "types": "task_status",
+                            "task_id": task.id,
+                            "status": "skipped",
+                            "title": task.title,
+                            "intent": task.intent,
+                            "note_id": task.note_id,
+                            "note_path": task.note_path,
+                            "step": step,
+                            "stream_token": stoken,
+                        }
+                    }
+                )
                 return {"todo_items": [task]}
-
 
             # --- prepare context ---
             sources_summary, context = prepare_research_context(
@@ -498,28 +554,42 @@ class DeepResearchAgent:
                 ev.setdefault("stream_token", stoken)
                 writer({"sse": ev})
 
-            writer({"sse": {
-                "types": "sources",
-                "task_id": task.id,
-                "latest_sources": sources_summary,
-                "raw_context": context[:2_000],
-                "context_chars": len(context),
-                "context_truncated_for_stream": len(context) > 2_000,
-                "step": step,
-                "backend": backend,
-                "note_id": task.note_id,
-                "note_path": task.note_path,
-                "stream_token": stoken,
-            }})
+            writer(
+                {
+                    "sse": {
+                        "types": "sources",
+                        "task_id": task.id,
+                        "latest_sources": sources_summary,
+                        "raw_context": context[:2_000],
+                        "context_chars": len(context),
+                        "context_truncated_for_stream": len(context) > 2_000,
+                        "step": step,
+                        "backend": backend,
+                        "note_id": task.note_id,
+                        "note_path": task.note_path,
+                        "stream_token": stoken,
+                    }
+                }
+            )
 
             # --- streaming LLM summary ---
             # 在单个工作线程中创建和使用 HTTP 流
             # 以避免跨线程生成器消费。
             summary_text: str
             chunk_queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
-            loop = asyncio.get_running_loop()#跨线程
+            loop = asyncio.get_running_loop()  # 跨线程
+            stream_cancelled = threading.Event()
 
-            #纯后台线程中运行，负责拉取 LLM 响应流
+            def _enqueue_stream_item(item: tuple[str, Any]) -> None:
+                if stream_cancelled.is_set():
+                    return
+                try:
+                    loop.call_soon_threadsafe(chunk_queue.put_nowait, item)
+                except RuntimeError:
+                    # The graph may already have moved on after a hard timeout.
+                    return
+
+            # 纯后台线程中运行，负责拉取 LLM 响应流
             def _run_llm_stream() -> None:
                 def getter() -> str:
                     return ""
@@ -527,61 +597,80 @@ class DeepResearchAgent:
                 try:
                     stream, getter = _make_stream()
                     for chunk in stream:
+                        if stream_cancelled.is_set():
+                            return
                         if chunk:
-                            loop.call_soon_threadsafe(
-                                chunk_queue.put_nowait, ("chunk", chunk)
-                            )
-                    loop.call_soon_threadsafe(
-                        chunk_queue.put_nowait, ("done", getter())
-                    )
+                            _enqueue_stream_item(("chunk", chunk))
+                    _enqueue_stream_item(("done", getter()))
                 except Exception as exc:
                     partial_summary = getter().strip()
-                    loop.call_soon_threadsafe(
-                        chunk_queue.put_nowait,
-                        ("error", (exc, partial_summary)),
-                    )
+                    _enqueue_stream_item(("error", (exc, partial_summary)))
 
             @network_retry_policy
             def _make_stream():
                 return self.summarizer.stream_task_summary(
-                    cast(Any, _StateProxy(state)), task, context  # type: ignore
+                    cast(Any, _StateProxy(state)),
+                    task,
+                    context,  # type: ignore
                 )
 
-            loop.run_in_executor(None, _run_llm_stream)  # type: ignore
+            worker_future = loop.run_in_executor(None, _run_llm_stream)  # type: ignore
 
             summary_text = ""
+            summary_chunks: list[str] = []
             summary_error: Exception | None = None
-            while True:
-                kind, payload = await chunk_queue.get()
-                if kind == "chunk":
-                    writer({"sse": {
-                        "types": "task_summary_chunk",
-                        "task_id": task.id,
-                        "content": payload,
-                        "step": step,
-                        "note_id": task.note_id,
-                        "stream_token": stoken,
-                    }})
-                elif kind == "done":
-                    summary_text = payload
-                    break
-                elif kind == "error":
-                    summary_error, partial_summary = payload
-                    logger.error(
-                        "Task %d LLM stream worker failed: %s",
-                        task.id,
-                        summary_error,
-                    )
-                    writer({"sse": {
-                        "types": "task_summary_chunk",
-                        "task_id": task.id,
-                        "content": f"\n\n[AI 生成摘要时发生错误: {summary_error}]",
-                        "step": step,
-                        "note_id": task.note_id,
-                        "stream_token": stoken,
-                    }})
-                    summary_text = partial_summary
-                    break
+            try:
+                async for kind, payload in _consume_stream_queue(
+                    chunk_queue,
+                    self.config.task_summary_timeout,
+                ):
+                    if kind == "chunk":
+                        summary_chunks.append(payload)
+                        writer(
+                            {
+                                "sse": {
+                                    "types": "task_summary_chunk",
+                                    "task_id": task.id,
+                                    "content": payload,
+                                    "step": step,
+                                    "note_id": task.note_id,
+                                    "stream_token": stoken,
+                                }
+                            }
+                        )
+                    elif kind == "done":
+                        summary_text = payload or "".join(summary_chunks)
+                    elif kind == "error":
+                        summary_error, partial_summary = payload
+                        summary_text = partial_summary or "".join(summary_chunks)
+            except TimeoutError:
+                summary_text = "".join(summary_chunks).strip()
+                summary_error = TimeoutError(
+                    f"任务摘要超过 {self.config.task_summary_timeout} 秒"
+                )
+            finally:
+                if summary_error is not None:
+                    stream_cancelled.set()
+                    worker_future.cancel()
+
+            if summary_error is not None:
+                logger.error(
+                    "Task %d LLM stream worker failed: %s",
+                    task.id,
+                    summary_error,
+                )
+                writer(
+                    {
+                        "sse": {
+                            "types": "task_summary_chunk",
+                            "task_id": task.id,
+                            "content": f"\n\n[AI 生成摘要时发生错误: {summary_error}]",
+                            "step": step,
+                            "note_id": task.note_id,
+                            "stream_token": stoken,
+                        }
+                    }
+                )
 
             if summary_error is None:
                 task.summary = summary_text.strip() if summary_text else "暂无可用信息"
@@ -624,18 +713,22 @@ class DeepResearchAgent:
         except Exception as exc:
             logger.exception("Task %d unexpected error: %s", task.id, exc)
             task.status = "error"
-            writer({"sse": {
-                "types": "task_status",
-                "task_id": task.id,
-                "status": "error",
-                "title": task.title,
-                "intent": task.intent,
-                "note_id": task.note_id,
-                "note_path": task.note_path,
-                "step": step,
-                "stream_token": stoken,
-                "error_message": str(exc),
-            }})
+            writer(
+                {
+                    "sse": {
+                        "types": "task_status",
+                        "task_id": task.id,
+                        "status": "error",
+                        "title": task.title,
+                        "intent": task.intent,
+                        "note_id": task.note_id,
+                        "note_path": task.note_path,
+                        "step": step,
+                        "stream_token": stoken,
+                        "error_message": str(exc),
+                    }
+                }
+            )
             return {"todo_items": [task]}
 
     # ── node: reporter ────────────────────────────────────────────────────
@@ -648,16 +741,20 @@ class DeepResearchAgent:
             try:
                 report = await asyncio.wait_for(
                     asyncio.to_thread(self.reporting.generate_report, s),
-                    timeout=self.config.llm_timeout + 5,
+                    timeout=self.config.report_timeout,
                 )
             except Exception as exc:
                 logger.exception("Final report generation failed: %s", exc)
                 report = self.reporting.build_fallback_report(s, exc)
                 report_degraded = True
-                writer({"sse": {
-                    "types": "status",
-                    "message": "最终报告生成失败，已使用任务摘要生成降级报告",
-                }})
+                writer(
+                    {
+                        "sse": {
+                            "types": "status",
+                            "message": "最终报告生成失败，已使用任务摘要生成降级报告",
+                        }
+                    }
+                )
 
             final_step = len(state.get("todo_items", [])) + 1
 
@@ -668,13 +765,17 @@ class DeepResearchAgent:
             if note_event:
                 writer({"sse": note_event})
 
-            writer({"sse": {
-                "types": "final_report",
-                "report": report,
-                "degraded": report_degraded,
-                "note_id": state.get("report_note_id"),
-                "note_path": state.get("report_note_path"),
-            }})
+            writer(
+                {
+                    "sse": {
+                        "types": "final_report",
+                        "report": report,
+                        "degraded": report_degraded,
+                        "note_id": state.get("report_note_id"),
+                        "note_path": state.get("report_note_path"),
+                    }
+                }
+            )
 
             return {"structured_report": report, "running_summary": report}
         finally:

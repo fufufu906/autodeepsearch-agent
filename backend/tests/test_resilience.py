@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import unittest
 from types import SimpleNamespace
@@ -7,10 +8,14 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from src1.agent import DeepResearchAgent, _SafeStreamingHelloAgentsLLM
+from src1.agent import (
+    DeepResearchAgent,
+    _consume_stream_queue,
+    _SafeStreamingHelloAgentsLLM,
+)
 from src1.config import Configuration
 from src1.main import create_app
-from src1.models import TodoItem
+from src1.models import SummaryStateOutput, TodoItem
 from src1.service.reporter import MAX_REPORT_INPUT_CHARS, ReportingService
 from src1.service.search import MAX_CONTEXT_CHARS, prepare_research_context
 from src1.service.summarizer import SummarizationService
@@ -53,11 +58,33 @@ def _task(*, summary: str = "summary", status: str = "completed") -> TodoItem:
 
 
 class ResilienceTests(unittest.TestCase):
+    def test_stream_queue_enforces_absolute_timeout(self) -> None:
+        async def consume() -> None:
+            queue: asyncio.Queue[tuple[str, object]] = asyncio.Queue()
+            async for _ in _consume_stream_queue(queue, 0.01):
+                pass
+
+        with self.assertRaisesRegex(TimeoutError, "stream exceeded"):
+            asyncio.run(consume())
+
+    def test_stream_queue_stops_after_done(self) -> None:
+        async def consume() -> list[tuple[str, object]]:
+            queue: asyncio.Queue[tuple[str, object]] = asyncio.Queue()
+            await queue.put(("chunk", "partial"))
+            await queue.put(("done", "partial"))
+            return [item async for item in _consume_stream_queue(queue, 1)]
+
+        self.assertEqual(
+            asyncio.run(consume()),
+            [("chunk", "partial"), ("done", "partial")],
+        )
+
     def test_llm_timeout_is_forwarded_to_client(self) -> None:
         agent = DeepResearchAgent.__new__(DeepResearchAgent)
         agent.config = Configuration(
             llm_provider="custom",
             llm_model_id="test-model",
+            llm_base_url="https://example.test/v1",
             llm_timeout=123,
         )
 
@@ -77,6 +104,7 @@ class ResilienceTests(unittest.TestCase):
             ),
             SimpleNamespace(choices=[]),
         ]
+
         def create(**_):
             return iter(chunks)
 
@@ -194,6 +222,31 @@ class ResilienceTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(sum(event.get("types") == "done" for event in events), 1)
         self.assertTrue(any(event.get("types") == "error" for event in events))
+
+    def test_non_stream_endpoint_uses_async_agent_entrypoint(self) -> None:
+        class AsyncResearchAgent:
+            def __init__(self, config: Configuration) -> None:
+                self.config = config
+
+            async def arun(self, topic: str) -> SummaryStateOutput:
+                return SummaryStateOutput(
+                    running_summary="",
+                    report_markdown=f"# {topic}",
+                    todo_items=[_task()],
+                )
+
+        app = create_app()
+        with patch("src1.main.DeepResearchAgent", AsyncResearchAgent):
+            with TestClient(app) as client:
+                response = client.post(
+                    "/research",
+                    json={"topic": "async endpoint", "search_api": "tavily"},
+                )
+
+        payload = response.json()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(payload["report_markdown"], "# async endpoint")
+        self.assertEqual(payload["todo_items"][0]["status"], "completed")
 
 
 if __name__ == "__main__":

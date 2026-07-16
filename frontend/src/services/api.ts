@@ -11,6 +11,8 @@ export interface ResearchRequest {
 export interface ResearchStreamEvent {
   type?: string;
   types?: string;
+  report?: string;
+  degraded?: boolean;
   [key: string]: unknown;
 }
 

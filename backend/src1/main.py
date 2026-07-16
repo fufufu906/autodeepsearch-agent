@@ -1,22 +1,12 @@
+"""FastAPI entry point for Auto DeepSearch."""
+
 from __future__ import annotations
 
 import json
 import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, AsyncIterator, Dict, Optional
-
-# 如果安装了 python-dotenv，则从 backend/.env 加载环境变量。
-# 这确保运行 `python src1/main.py` 时使用的设置与以下情况相同：
-# 当项目启动时，如果环境变量已在仓库中配置。
-
-try:
-    from dotenv import load_dotenv
-    from pathlib import Path as _Path
-    load_dotenv(_Path(__file__).parent.parent / ".env")
-except Exception:
-    # dotenv 缺失或 .env 文件不存在 — 忽略并继续
-    pass
+from typing import Any, AsyncIterator, Dict
 
 if __package__ in (None, ""):
     # 通过将 backend 添加到 sys.path，允许从 backend/src1 运行 `python .\main.py`。
@@ -26,11 +16,10 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from loguru import logger
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
-from src1.config import Configuration, SearchAPI
 from src1.agent import DeepResearchAgent
-
+from src1.config import Configuration, SearchAPI
 
 # 添加控制台日志处理程序
 logger.add(
@@ -69,52 +58,69 @@ class ResearchResponse(BaseModel):
         description="结构化的待办事项，包含摘要和来源",
     )
 
-def _mask_secret(value: Optional[str], visible: int = 4) -> str:
-    """“屏蔽敏感标记，同时保留首尾字符。”."""
-    if not value:
-        return "unset"
+def _format_config_error(exc: ValidationError) -> str:
+    """Format validation errors without exposing input values or secrets."""
+    messages: list[str] = []
+    for error in exc.errors(include_input=False):
+        location = ".".join(str(part) for part in error["loc"])
+        message = str(error["msg"]).removeprefix("Value error, ")
+        messages.append(f"{location}: {message}" if location else message)
+    return "；".join(messages)
 
-    if len(value) <= visible * 2:
-        return "*" * len(value)
 
-    return f"{value[:visible]}...{value[-visible:]}"
-
-def _build_config(payload: ResearchRequest) -> Configuration:
-    overrides: Dict[str, Any] = {}
+def _build_config(
+    base_config: Configuration,
+    payload: ResearchRequest,
+) -> Configuration:
+    overrides: dict[str, Any] = {}
 
     if payload.search_api is not None:
         overrides["search_api"] = payload.search_api
 
-    return Configuration.from_env(overrides=overrides)
+    return Configuration.model_validate(
+        {
+            **base_config.model_dump(),
+            **overrides,
+        }
+    )
 
 def create_app()-> FastAPI:
-    def log_startup_configuration() -> None:
-        config = Configuration.from_env()
+    """Create and configure the FastAPI application."""
 
-        if config.llm_provider == "ollama":
-            base_url = config.sanitized_ollama_url()
-        elif config.llm_provider == "lmstudio":
-            base_url = config.lmstudio_base_url
-        else:
-            base_url = config.llm_base_url or "unset"
-
+    def log_startup_configuration(config: Configuration) -> None:
         logger.info(
             "DeepResearch 配置已加载: provider={} model={} base_url={} search_api={} "
-            "max_loops={} fetch_full_page={} tool_calling={} strip_thinking={} api_key={}",
+            "notes_enabled={} notes_workspace={} tool_calling={} max_loops={} "
+            "fetch_full_page={} strip_thinking={} llm_timeout={} "
+            "task_summary_timeout={} report_timeout={} api_key_configured={}",
             config.llm_provider,
             config.resolved_model() or "unset",
-            base_url,
-            (config.search_api.value if isinstance(config.search_api, SearchAPI) else config.search_api),
+            config.resolved_base_url() or "unset",
+            config.search_api.value,
+            config.enable_notes,
+            config.notes_workspace if config.enable_notes else "disabled",
+            config.use_tool_calling,
             config.max_web_research_loops,
             config.fetch_full_page,
-            config.use_tool_calling,
             config.strip_thinking_tokens,
-            _mask_secret(config.llm_api_key),
+            config.llm_timeout,
+            config.task_summary_timeout,
+            config.report_timeout,
+            bool(config.llm_api_key),
         )
+
     # 在 FastAPI 应用启动之前和关闭之后，集中管理并执行特定的代码逻辑
     @asynccontextmanager
-    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-        log_startup_configuration()
+    async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+        try:
+            config = Configuration.from_env()
+        except ValidationError as exc:
+            safe_message = _format_config_error(exc)
+            logger.critical("启动配置校验失败: {}", safe_message)
+            raise RuntimeError(f"启动配置无效: {safe_message}") from exc
+
+        application.state.configuration = config
+        log_startup_configuration(config)
         yield
 
     app = FastAPI(title="auto deepsearch", lifespan=lifespan)
@@ -132,11 +138,11 @@ def create_app()-> FastAPI:
         return {"status": "ok"}
 
     @app.post("/research", response_model=ResearchResponse)
-    def run_research(payload: ResearchRequest) -> ResearchResponse:
+    async def run_research(payload: ResearchRequest) -> ResearchResponse:
         try:
-            config = _build_config(payload)
+            config = _build_config(app.state.configuration, payload)
             agent = DeepResearchAgent(config=config)
-            result = agent.run(payload.topic)
+            result = await agent.arun(payload.topic)
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
         except Exception as  e:
@@ -164,7 +170,7 @@ def create_app()-> FastAPI:
     @app.post("/research/stream")
     async def stream_research(payload: ResearchRequest) -> StreamingResponse:
         try:
-            config = _build_config(payload)
+            config = _build_config(app.state.configuration, payload)
             agent = DeepResearchAgent(config=config)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc

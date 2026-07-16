@@ -24,7 +24,13 @@
         </div>
 
         <div v-if="reportMarkdown" class="report-block" :class="{ 'block-highlight': reportHighlight }">
-          <h3>最终报告</h3>
+          <div class="report-heading">
+            <h3>最终报告</h3>
+            <span v-if="reportDegraded" class="degraded-badge">⚠️ 降级报告</span>
+          </div>
+          <p v-if="reportDegraded" class="degraded-notice">
+            最终报告模型调用超时，当前内容由各任务摘要自动汇总。
+          </p>
           <pre class="block-pre">{{ reportMarkdown }}</pre>
         </div>
       </section>
@@ -48,6 +54,7 @@ const {
   todoTasks,
   reportMarkdown,
   reportHighlight,
+  reportDegraded,
   currentController,
   loading,
   progressLogs,
@@ -67,6 +74,10 @@ onBeforeUnmount(() => {
 .tasks-section { display: grid; grid-template-columns: 280px 1fr; gap: 20px; align-items: start; }
 .report-block { background: white; padding: 24px; border-radius: 18px; border: 1px solid #cbd5e1; }
 .block-pre { font-family: monospace; white-space: pre-wrap; background: #f8fafc; padding: 16px; border-radius: 14px; }
+.report-heading { display: flex; align-items: center; gap: 10px; }
+.report-heading h3 { margin: 0; }
+.degraded-badge { color: #92400e; background: #fef3c7; border: 1px solid #f59e0b; border-radius: 999px; padding: 4px 10px; font-size: 13px; font-weight: 600; }
+.degraded-notice { color: #92400e; background: #fffbeb; border: 1px solid #fde68a; padding: 10px 12px; border-radius: 8px; }
 .progress-block {
   background: white;
   padding: 20px;

@@ -16,8 +16,13 @@
 <script setup lang="ts">
 import { useResearchState } from '../composables/useResearchState';
 const { todoTasks, activeTaskId } = useResearchState();
-const TASK_STATUS_LABEL: Record<string, string> = { pending: "待执行", in_progress: "进行中", completed: "已完成", skipped: "已跳过" };
-</script>
+const TASK_STATUS_LABEL: Record<string, string> = {
+  pending: "待执行",
+  in_progress: "进行中",
+  completed: "已完成",
+  skipped: "已跳过",
+  error: "失败",
+};</script>
 
 <style scoped>
 .tasks-list { background: rgba(255, 255, 255, 0.92); border: 1px solid #cbd5e1; border-radius: 18px; padding: 18px; }

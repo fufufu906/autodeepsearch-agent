@@ -1,11 +1,23 @@
+"""Environment-backed configuration for Auto DeepSearch."""
+
 import os
 from enum import Enum
-from typing import Any, Optional
+from pathlib import Path
+from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from dotenv import load_dotenv
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+BACKEND_DIR = Path(__file__).resolve().parent.parent
+ENV_FILE = BACKEND_DIR / ".env"
+load_dotenv(ENV_FILE, override=False)
+
+LLMProvider = Literal["ollama", "lmstudio", "custom"]
 
 
 class SearchAPI(Enum):
+    """Supported search providers."""
+
     PERPLEXITY = "perplexity"
     TAVILY = "tavily"
     DUCKDUCKGO = "duckduckgo"
@@ -14,6 +26,8 @@ class SearchAPI(Enum):
 
 
 class Configuration(BaseModel):
+    """Validated runtime settings loaded from process environment variables."""
+
     max_web_research_loops: int = Field(
         default=3,
         title="Research Depth",
@@ -24,7 +38,7 @@ class Configuration(BaseModel):
         title="Local Model Name",
         description="Name of the locally hosted LLM (Ollama/LMStudio)",
     )
-    llm_provider: str = Field(
+    llm_provider: LLMProvider = Field(
         default="ollama",
         title="LLM Provider",
         description="Provider identifier (ollama, lmstudio, or custom)",
@@ -69,17 +83,17 @@ class Configuration(BaseModel):
         title="Use Tool Calling",
         description="Use tool calling instead of JSON mode for structured output",
     )
-    llm_api_key: Optional[str] = Field(
+    llm_api_key: str | None = Field(
         default=None,
         title="LLM API Key",
         description="Optional API key when using custom OpenAI-compatible services",
     )
-    llm_base_url: Optional[str] = Field(
+    llm_base_url: str | None = Field(
         default=None,
         title="LLM Base URL",
         description="Optional base URL when using custom OpenAI-compatible services",
     )
-    llm_model_id: Optional[str] = Field(
+    llm_model_id: str | None = Field(
         default=None,
         title="LLM Model ID",
         description="Optional model identifier for custom OpenAI-compatible services",
@@ -90,56 +104,115 @@ class Configuration(BaseModel):
         description="Timeout (seconds) for LLM calls",
     )
 
-    @classmethod
-    def from_env(cls, overrides: Optional[dict[str, Any]] = None) -> "Configuration":
+    task_summary_timeout: int = Field(
+        default=150,
+        ge=10,
+        title="Task Summary Timeout",
+        description="Hard deadline (seconds) for one streamed task summary",
+    )
+    report_timeout: int = Field(
+        default=150,
+        ge=10,
+        title="Report Timeout",
+        description="Hard deadline (seconds) for final report generation",
+    )
 
+    @field_validator("llm_provider", mode="before")
+    @classmethod
+    def normalize_provider(cls, value: Any) -> str:
+        """Normalize provider names before validation."""
+        return str(value).strip().lower()
+
+    @field_validator(
+        "llm_api_key",
+        "llm_base_url",
+        "llm_model_id",
+        mode="before",
+    )
+    @classmethod
+    def normalize_optional_text(cls, value: Any) -> str | None:
+        """Convert empty optional environment values to ``None``."""
+        if value is None:
+            return None
+        normalized = str(value).strip()
+        return normalized or None
+
+    @model_validator(mode="after")
+    def validate_runtime_requirements(self) -> "Configuration":
+        """Validate provider-specific runtime requirements."""
+        errors: list[str] = []
+
+        if self.llm_provider == "custom":
+            if not self.llm_base_url:
+                errors.append("LLM_PROVIDER=custom 时必须配置 LLM_BASE_URL")
+            if not self.llm_model_id:
+                errors.append("LLM_PROVIDER=custom 时必须配置 LLM_MODEL_ID")
+
+        if self.llm_provider == "ollama":
+            if not self.local_llm.strip():
+                errors.append("LLM_PROVIDER=ollama 时必须配置 LOCAL_LLM")
+            if not self.ollama_base_url.strip():
+                errors.append("LLM_PROVIDER=ollama 时必须配置 OLLAMA_BASE_URL")
+
+        if self.llm_provider == "lmstudio":
+            if not self.llm_model_id:
+                errors.append("LLM_PROVIDER=lmstudio 时必须配置 LLM_MODEL_ID")
+            if not self.lmstudio_base_url.strip():
+                errors.append("LLM_PROVIDER=lmstudio 时必须配置 LMSTUDIO_BASE_URL")
+
+        if self.enable_notes and not self.notes_workspace.strip():
+            errors.append("ENABLE_NOTES=true 时必须配置 NOTES_WORKSPACE")
+
+        if self.use_tool_calling and not self.enable_notes:
+            errors.append(
+                "当前项目仅注册了 NoteTool，USE_TOOL_CALLING=true 时必须同时设置 "
+                "ENABLE_NOTES=true"
+            )
+
+        if errors:
+            raise ValueError("；".join(errors))
+
+        return self
+
+    @classmethod
+    def from_env(cls, overrides: dict[str, Any] | None = None) -> "Configuration":
+        """Build validated settings from environment variables and overrides."""
         raw_values: dict[str, Any] = {}
 
-        # 根据字段名称从环境变量加载值
-        for field_name in cls.model_fields.keys():
+        # Configuration 字段名是环境变量名的唯一来源，例如
+        # ``task_summary_timeout`` 对应 ``TASK_SUMMARY_TIMEOUT``。
+        for field_name in cls.model_fields:
             env_key = field_name.upper()
-            if env_key in os.environ:
-                raw_values[field_name] = os.environ[env_key]
-
-            # 显式环境名称的附加映射
-            env_aliases = {
-            "local_llm": os.getenv("LOCAL_LLM"),
-            "llm_provider": os.getenv("LLM_PROVIDER"),
-            "llm_api_key": os.getenv("LLM_API_KEY"),
-            "llm_model_id": os.getenv("LLM_MODEL_ID"),
-            "llm_base_url": os.getenv("LLM_BASE_URL"),
-            "lmstudio_base_url": os.getenv("LMSTUDIO_BASE_URL"),
-            "ollama_base_url": os.getenv("OLLAMA_BASE_URL"),
-            "max_web_research_loops": os.getenv("MAX_WEB_RESEARCH_LOOPS"),
-            "fetch_full_page": os.getenv("FETCH_FULL_PAGE"),
-            "strip_thinking_tokens": os.getenv("STRIP_THINKING_TOKENS"),
-            "use_tool_calling": os.getenv("USE_TOOL_CALLING"),
-            "search_api": os.getenv("SEARCH_API"),
-            "enable_notes": os.getenv("ENABLE_NOTES"),
-            "notes_workspace": os.getenv("NOTES_WORKSPACE"),
-            "llm_timeout": os.getenv("LLM_TIMEOUT"),
-        }
-
-        for key, value in env_aliases.items():
+            value = os.getenv(env_key)
             if value is not None:
-                raw_values.setdefault(key, value)
+                raw_values[field_name] = value
 
         if overrides:
-            for key, value in overrides.items():
-                if value is not None:
-                    raw_values[key] = value
+            raw_values.update(
+                {
+                    key: value
+                    for key, value in overrides.items()
+                    if value is not None
+                }
+            )
 
         return cls(**raw_values)
 
     def sanitized_ollama_url(self) -> str:
         """确保 Ollama 基本 URL 包含 OpenAI 客户端所需的 /v1 后缀。."""
-
         base = self.ollama_base_url.rstrip("/")
         if not base.endswith("/v1"):
             base = f"{base}/v1"
         return base
 
-    def resolved_model(self) -> Optional[str]:
-        """“尽力解析要使用的模型标识符。”"""
+    def resolved_base_url(self) -> str | None:
+        """Resolve the active provider base URL."""
+        if self.llm_provider == "ollama":
+            return self.sanitized_ollama_url()
+        if self.llm_provider == "lmstudio":
+            return self.lmstudio_base_url
+        return self.llm_base_url
 
+    def resolved_model(self) -> str | None:
+        """Resolve the configured model identifier."""
         return self.llm_model_id or self.local_llm

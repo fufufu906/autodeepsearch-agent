@@ -3,23 +3,21 @@ from typing import Any
 
 from hello_agents import ToolAwareSimpleAgent
 
-
 from src1.config import Configuration
 from src1.utils import strip_thinking_tokens
 
-MAX_SUMMARY_CHARS_PER_TASK = 3_000
-MAX_REPORT_INPUT_CHARS = 12_000
-
+MAX_SUMMARY_CHARS_PER_TASK = 2_000
+MAX_REPORT_INPUT_CHARS = 8_000
 
 
 class ReportingService:
-
-    def __init__(self,report_agent: ToolAwareSimpleAgent,
-                 config: Configuration
-                 )->None:
+    def __init__(
+        self, report_agent: ToolAwareSimpleAgent, config: Configuration
+    ) -> None:
         self._agent = report_agent
         self._config = config
-    #集并整理前面所有并发子任务的搜索结果和笔记索引，
+
+    # 集并整理前面所有并发子任务的搜索结果和笔记索引，
     # 打包成一份高信息密度的终极提示词（Prompt）喂给“报告撰写专家”，
     # 指挥它去阅读所有落盘的笔记，融会贯通后撰写出最终的深度研究报告。
     def generate_report(self, state: Any) -> str:
@@ -39,9 +37,7 @@ class ReportingService:
 
         tasks_text = "".join(tasks_block)
         if len(tasks_text) > MAX_REPORT_INPUT_CHARS:
-            tasks_text = (
-                f"{tasks_text[:MAX_REPORT_INPUT_CHARS]}\n\n[报告输入已截断]"
-            )
+            tasks_text = f"{tasks_text[:MAX_REPORT_INPUT_CHARS]}\n\n[报告输入已截断]"
 
         notes_prompt = ""
         if self._config.enable_notes and self._config.use_tool_calling:
@@ -51,9 +47,7 @@ class ReportingService:
                 if task.note_id
             ]
             notes_section = (
-                "\n".join(note_references)
-                if note_references
-                else "- 暂无可用任务笔记"
+                "\n".join(note_references) if note_references else "- 暂无可用任务笔记"
             )
             read_template = json.dumps(
                 {"action": "read", "note_id": "<note_id>"},
@@ -129,4 +123,3 @@ class ReportingService:
             ]
         )
         return "\n".join(sections).strip()
-

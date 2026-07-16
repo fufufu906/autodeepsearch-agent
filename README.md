@@ -1,4 +1,3 @@
-﻿```markdown
 # 🔍 Auto DeepSearch - 自动化深度研究多智能体系统1
 
 ![Python](https://img.shields.io/badge/Python-3.10%2B-blue?logo=python)
@@ -50,7 +49,7 @@
 │   │   ├── main.py           # FastAPI 入口、REST API、SSE 网关路由
 │   │   ├── agent.py          # DeepResearchAgent 主控、LangGraph 拓扑图及条件边定义
 │   │   ├── models.py         # 全局状态模型 (SummaryState 引入 Reducer 机制)
-│   │   ├── config.py         # 线程池、并发水位、环境变量驱动配置
+│   │   ├── config.py         # 运行参数定义与环境变量配置
 │   │   ├── prompts.py        # 包含 Tool Calling 负向硬约束的 Few-Shot 提示词模板
 │   │   ├── tenacity.py       # 外部网络检索网络层指数退避重试策略
 │   │   └── service/          
@@ -58,8 +57,9 @@
 │   │       ├── search.py     # 多源搜索调度与反爬降级处理
 │   │       ├── note.py       # NoteTool 记忆组件，控制 Markdown 级物理落盘
 │   │       └── tool_events.py# AOP 监听器，基于 ContextVars 的跨线程调用追踪
-│   ├── pyproject.toml        
-│   └── .env                  # 环境变量配置
+│   ├── pyproject.toml
+│   ├── .env.example          # 可提交的环境变量模板
+│   └── .env                  # 本地环境变量配置（不提交）
 └── frontend/                 # Vue 3 前端工程
     ├── src/
     │   ├── components/       # UI 组件库
@@ -140,56 +140,151 @@ event: tool_call_event
 data: {"agent": "SearchWorker_1", "tool": "GoogleSearch", "status": "running", "query": "固态电池电解质"}
 
 ```
-## ⚙️ 系统配置 (.env)
+## ⚙️ 系统配置
 
-在启动项目前，需在 `backend/` 目录下配置核心环境变量：
+项目使用 [`backend/.env.example`](backend/.env.example) 作为环境变量模板。首次运行时复制该文件：
 
-```env
-# 大模型配置 (默认接入支持 Tool Calling 的基座模型)
-OPENAI_API_KEY=sk-xxxxxxxxxxxxxxxxxxxxxxxxxx
-LLM_MODEL=gpt-4o  # 或配置 Gemini API 等
+### Windows PowerShell
 
-# 检索引擎配置
-TAVILY_API_KEY=tvly-xxxxxxxxxxxxxxxxxxxxxx
-
-# 系统并发与调度水位
-MAX_CONCURRENT_WORKERS=5          # Map 阶段最大并发 Worker 数量
-THREAD_POOL_MAX_WORKERS=50        # 后端物理线程池总容量限制 (防 OOM)
-
-# 持久化存储路径
-WORKSPACE_DIR=./workspace/notes   # NoteTool 物理落盘根目录
-
+```powershell
+cd backend
+if (-not (Test-Path .env)) {
+    Copy-Item .env.example .env
+}
 ```
 
----
+### macOS / Linux
+
+```bash
+cd backend
+[ -f .env ] || cp .env.example .env
+```
+
+随后根据本地运行环境编辑 `.env`。真实 API Key 只能写入本地 `.env`，不得提交到 Git。
+
+### 使用 Ollama
+
+```env
+LLM_PROVIDER=ollama
+LOCAL_LLM=llama3.2
+OLLAMA_BASE_URL=http://localhost:11434
+```
+
+请运行 `ollama list`，将 `LOCAL_LLM` 替换为本机已安装的模型。
+
+### 使用 LM Studio
+
+```env
+LLM_PROVIDER=lmstudio
+LLM_MODEL_ID=实际加载的模型ID
+LMSTUDIO_BASE_URL=http://localhost:1234/v1
+```
+
+### 使用 OpenAI 兼容服务
+
+```env
+LLM_PROVIDER=custom
+LLM_MODEL_ID=实际模型名称
+LLM_BASE_URL=https://example.com/v1
+LLM_API_KEY=仅写入本地.env的真实密钥
+```
+
+### 搜索服务
+
+默认使用无需 API Key 的 DuckDuckGo：
+
+```env
+SEARCH_API=duckduckgo
+```
+
+使用 Tavily 时配置：
+
+```env
+SEARCH_API=tavily
+TAVILY_API_KEY=仅写入本地.env的真实密钥
+```
+
+完整配置项及默认值请查看 [`backend/.env.example`](backend/.env.example)。
 
 ---
 
 ## 🛠️ 快速开始
 
-### 1. 后端冷启动
+### Windows 一键启动
 
-```bash
+首次运行前完成依赖安装并配置 `backend/.env`：
+
+```powershell
 cd backend
-# 使用新一代高效率包管理器 uv 进行单机同步
-uv sync
-# 配置环境变量
-cp .env.example .env
-# 启动 FastAPI 高性能网关
-python -m uvicorn src1.main:app --host 0.0.0.0 --port 8000 --reload
-
+uv sync --all-groups
+cd ../frontend
+npm ci
+cd ..
 ```
 
-### 2. 前端联调
+随后在项目根目录运行：
 
-```bash
+```powershell
+.\scripts\dev.ps1
+```
+
+脚本会检查配置、依赖和端口，启动 FastAPI 与 Vite，并等待两个服务可访问。按 `Ctrl+C` 可同时停止前后端进程。也可以自定义端口：
+
+```powershell
+.\scripts\dev.ps1 -BackendPort 8080 -FrontendPort 5174
+```
+
+脚本会自动将前端 API 地址指向本次使用的后端端口。
+
+### 手动启动
+
+### 1. 首次配置后端
+
+```powershell
+cd backend
+uv sync --all-groups
+if (-not (Test-Path .env)) {
+    Copy-Item .env.example .env
+}
+```
+
+根据 [`backend/.env.example`](backend/.env.example) 编辑本地 `.env`。已有 `.env` 时不会覆盖。
+
+### 2. 启动后端
+
+```powershell
+cd backend
+uv run uvicorn src1.main:app --host 127.0.0.1 --port 8000 --reload
+```
+
+启动后可通过 `http://127.0.0.1:8000/healthz` 检查服务状态，通过 `http://127.0.0.1:8000/docs` 查看 API 文档。
+
+### 3. 安装并启动前端
+
+在另一个终端中运行：
+
+```powershell
 cd frontend
-npm install
+npm ci
 npm run dev
-
 ```
 
 访问 `http://localhost:5173` 即可进入可视化多智能体交互大厅。
+
+如需显式指定后端地址，可创建不提交到 Git 的 `frontend/.env.local`：
+
+```env
+VITE_API_BASE_URL=http://127.0.0.1:8000
+```
+
+### 4. 验证前端生产构建
+
+```powershell
+cd frontend
+npm run build
+```
+
+构建成功后，静态资源输出到 `frontend/dist/`。该目录已被 Git 忽略，不需要提交。
 
 ---
 
@@ -200,7 +295,3 @@ npm run dev
 ---
 
 *Developed with ❤️ by Cui Yongkang © 2026*
-
-```
-
-```

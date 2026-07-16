@@ -12,6 +12,7 @@ const isExpanded = ref(false);
 const todoTasks = ref<TodoTaskView[]>([]);// 存放所有任务卡片的数组（数据仓库）
 const activeTaskId = ref<number | null>(null);
 const reportMarkdown = ref("");
+const reportDegraded = ref(false);
 
 const summaryHighlight = ref(false);
 const sourcesHighlight = ref(false);
@@ -43,7 +44,28 @@ export function useResearchState() {
 
   function parseSources(raw: string): SourceItem[] {
     if (!raw) return [];
+    const bulletItems = raw
+  .split("\n")
+  .map((line) => line.trim())
+  .map((line) => {
+    const match = line.match(
+      /^\*\s+(.+?)\s+:\s+(https?:\/\/\S+)$/
+    );
 
+    if (!match) return null;
+
+    return {
+      title: match[1].trim(),
+      url: match[2].trim(),
+      snippet: "",
+      raw: line,
+    };
+  })
+  .filter((item): item is SourceItem => item !== null);
+
+if (bulletItems.length > 0) {
+  return bulletItems;
+}
     const blocks = raw
       .split(/\n?信息来源:\s*/g)
       .map((chunk) => chunk.trim())
@@ -97,6 +119,7 @@ export function useResearchState() {
     todoTasks.value = [];
     activeTaskId.value = null;
     reportMarkdown.value = "";
+    reportDegraded.value = false;
     progressLogs.value = [];
     summaryHighlight.value = false;
     sourcesHighlight.value = false;
@@ -246,6 +269,7 @@ export function useResearchState() {
           if (typeof data.report === "string") {
             reportMarkdown.value = data.report;
           }
+          reportDegraded.value = data.degraded === true;
           progressLogs.value.push("研究完成，已生成最终报告");
           pulse(reportHighlight);
           return;
@@ -296,7 +320,7 @@ export function useResearchState() {
 
   return {
     form, loading, error, progressLogs, logsCollapsed, isExpanded,
-    todoTasks, activeTaskId, reportMarkdown, summaryHighlight, sourcesHighlight,
+    todoTasks, activeTaskId, reportMarkdown, reportDegraded, summaryHighlight, sourcesHighlight,
     reportHighlight, toolHighlight, totalTasks, completedTasks, currentTask,
     handleSubmit, cancelResearch, goBack, startNewResearch, currentController,
   };
