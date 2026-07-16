@@ -115,7 +115,7 @@ if (bulletItems.length > 0) {
     if (typeof payload.note_path === "string" && payload.note_path.trim()) task.notePath = payload.note_path.trim();
   }
 
-  const resetWorkflowState = () => {
+  const resetWorkflowState = (clearError = false) => {
     todoTasks.value = [];
     activeTaskId.value = null;
     reportMarkdown.value = "";
@@ -126,6 +126,7 @@ if (bulletItems.length > 0) {
     reportHighlight.value = false;
     toolHighlight.value = false;
     logsCollapsed.value = false;
+    if (clearError) error.value = "";
   };
 
   const handleSubmit = async () => {
@@ -278,6 +279,7 @@ if (bulletItems.length > 0) {
         if (eventType === "error") {
           const detail = typeof data.detail === "string" ? data.detail : "未知错误";
           error.value = detail;
+          reportMarkdown.value = "";
           progressLogs.value.push(`错误：${detail}`);
           return;
         }
@@ -286,7 +288,13 @@ if (bulletItems.length > 0) {
           progressLogs.value.push("研究流程结束");
         }
       }, { signal: controller.signal });// 带着这个新令牌去发请求
-      if (!reportMarkdown.value) reportMarkdown.value = "暂无生成的报告";
+      if (controller.signal.aborted) {
+        progressLogs.value.push("已取消当前研究任务");
+        return;
+      }
+      if (!error.value && !reportMarkdown.value) {
+        reportMarkdown.value = "暂无生成的报告";
+      }
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") {
         progressLogs.value.push("已取消当前研究任务");
@@ -312,7 +320,7 @@ if (bulletItems.length > 0) {
 
   const startNewResearch = () => {
     if (loading.value) cancelResearch();
-    resetWorkflowState();
+    resetWorkflowState(true);
     isExpanded.value = false;
     form.topic = "";
     form.searchApi = "";

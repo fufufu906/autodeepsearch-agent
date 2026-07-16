@@ -20,14 +20,27 @@
     </div>
 
     <div class="sidebar-actions">
-      <button class="new-research-btn" @click="startNewResearch">开始新研究</button>
+      <button v-if="loading" class="cancel-research-btn" @click="cancelResearch">
+        取消研究
+      </button>
+      <button v-else class="new-research-btn" @click="startNewResearch">
+        开始新研究
+      </button>
     </div>
   </aside>
 </template>
 
 <script setup lang="ts">
 import { useResearchState } from '../composables/useResearchState';
-const { form, loading, totalTasks, completedTasks, goBack, startNewResearch } = useResearchState();
+const {
+  form,
+  loading,
+  totalTasks,
+  completedTasks,
+  goBack,
+  cancelResearch,
+  startNewResearch,
+} = useResearchState();
 </script>
 
 <style scoped>
@@ -40,4 +53,5 @@ const { form, loading, totalTasks, completedTasks, goBack, startNewResearch } = 
 .progress-bar { width: 100%; height: 8px; background: #e2e8f0; border-radius: 4px; overflow: hidden; }
 .progress-fill { height: 100%; background: linear-gradient(90deg, #3b82f6, #8b5cf6); transition: width 0.3s; }
 .new-research-btn { padding: 12px; background: linear-gradient(135deg, #3b82f6, #8b5cf6); color: white; border: none; border-radius: 12px; cursor: pointer; font-weight: bold; }
+.cancel-research-btn { width: 100%; padding: 12px; color: #b91c1c; background: #fee2e2; border: 1px solid #fecaca; border-radius: 12px; cursor: pointer; font-weight: bold; }
 </style>

@@ -133,23 +133,20 @@ class PlanningService:
     def _extract_json_payload(self, text: str) -> Optional[dict[str, Any] | list]:
         """尝试从文本中查找并解析 JSON 对象或数组"""
 
-        start = text.find("{")
-        end = text.rfind("}")
-        if start != -1 and end != -1 and end > start:
-            candidate = text[start : end + 1]
-            try:
-                return json.loads(candidate)
-            except json.JSONDecodeError:
-                pass
+        candidates: list[tuple[int, str]] = []
+        for opening, closing in (("{", "}"), ("[", "]")):
+            start = text.find(opening)
+            end = text.rfind(closing)
+            if start != -1 and end > start:
+                candidates.append((start, text[start : end + 1]))
 
-        start = text.find("[")
-        end = text.rfind("]")
-        if start != -1 and end != -1 and end > start:
-            candidate = text[start : end + 1]
+        # Prefer the outermost JSON container. For a top-level array, parsing
+        # the first inner object would succeed but silently discard the list.
+        for _, candidate in sorted(candidates, key=lambda item: item[0]):
             try:
                 return json.loads(candidate)
             except json.JSONDecodeError:
-                return None
+                continue
 
         return None
 

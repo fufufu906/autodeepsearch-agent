@@ -86,7 +86,7 @@ export async function runResearchStream(
       onclose() {
         resolve();
       }
-    }).catch((err) => {
+    }).then(resolve).catch((err) => {
       // 捕获顶层错误
       if (err instanceof DOMException && err.name === "AbortError") {
          return; // 忽略主动取消的报错

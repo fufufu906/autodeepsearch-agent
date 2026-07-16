@@ -8,6 +8,10 @@
       <ResearchSidebar />
 
       <section class="panel-result">
+        <div v-if="error" class="error-block" role="alert">
+          <h3>研究执行失败</h3>
+          <p>{{ error }}</p>
+        </div>
         <div
           v-if="(loading || progressLogs.length) && !todoTasks.length && !reportMarkdown"
           class="progress-block"
@@ -55,16 +59,15 @@ const {
   reportMarkdown,
   reportHighlight,
   reportDegraded,
-  currentController,
+  error,
   loading,
   progressLogs,
+  cancelResearch,
 } = useResearchState();
 
 // 处理组件卸载时的网络中止
 onBeforeUnmount(() => {
-  if (currentController) {
-    currentController.abort();
-  }
+  cancelResearch();
 });
 </script>
 
@@ -78,6 +81,9 @@ onBeforeUnmount(() => {
 .report-heading h3 { margin: 0; }
 .degraded-badge { color: #92400e; background: #fef3c7; border: 1px solid #f59e0b; border-radius: 999px; padding: 4px 10px; font-size: 13px; font-weight: 600; }
 .degraded-notice { color: #92400e; background: #fffbeb; border: 1px solid #fde68a; padding: 10px 12px; border-radius: 8px; }
+.error-block { padding: 16px 20px; border: 1px solid rgba(239, 68, 68, 0.35); border-radius: 14px; background: rgba(254, 226, 226, 0.75); color: #991b1b; }
+.error-block h3 { margin: 0 0 8px; }
+.error-block p { margin: 0; }
 .progress-block {
   background: white;
   padding: 20px;
