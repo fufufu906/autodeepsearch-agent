@@ -1,0 +1,40 @@
+schema_version: 1
+
+baseline:
+  id: eval-baseline-v0
+  evaluation_date: "2026-07-20"
+  timezone: Asia/Shanghai
+
+  # The evaluation runner resolves this with `git rev-parse HEAD` at run time.
+  # Keeping the commit dynamic avoids invalidating the hash by committing it here.
+  git_commit: auto
+
+llm:
+  provider: custom
+  provider_service: dashscope
+  model: qwen3.7-plus
+  temperature: 0.0
+
+  # Store environment variable names only; never commit credentials or private URLs.
+  api_key_env: LLM_API_KEY
+  base_url_env: LLM_BASE_URL
+
+search:
+  provider: tavily
+  api_key_env: TAVILY_API_KEY
+  fetch_full_page: false
+
+workflow:
+  max_web_research_loops: 3
+  llm_timeout_seconds: 120
+  task_summary_timeout_seconds: 150
+  report_timeout_seconds: 150
+
+features:
+  notes_enabled: false
+  tool_calling_enabled: false
+  strip_thinking_tokens: true
+
+execution:
+  benchmark_request_concurrency: 1
+  repeated_runs_per_selected_question: 3
