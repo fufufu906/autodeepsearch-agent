@@ -1,297 +1,338 @@
-# 🔍 Auto DeepSearch - 自动化深度研究多智能体系统1
+# Auto DeepSearch
 
-![Python](https://img.shields.io/badge/Python-3.10%2B-blue?logo=python)
-![FastAPI](https://img.shields.io/badge/FastAPI-0.100%2B-009688?logo=fastapi)
-![Vue.js](https://img.shields.io/badge/Vue-3.3%2B-4FC08D?logo=vue.js)
-![LangGraph](https://img.shields.io/badge/LangGraph-Multi--Agent-orange)
-![License](https://img.shields.io/badge/License-MIT-green)
+Auto DeepSearch 是一个本地运行的深度研究原型：后端使用 FastAPI、LangGraph 和 HelloAgents 编排研究流程，前端使用 Vue 3 展示任务、来源、流式摘要和最终报告。
 
-> 基于 LangGraph + FastAPI 构建的企业级全自动深度网络调研平台。采用 Map-Reduce 并发工作流与异步非阻塞网关，实现从课题拆解、多源网络检索、数据脱水提纯，到最终研究报告 **Token 级打字机流式生成** 的完整闭环。
+项目当前定位是可运行、可测试的工程基线，不代表生产级或企业级系统。
 
----
+## 项目当前能力
 
-## 🚀 核心工程特性 (Core Engineering Features)
+- 接收研究主题，由 Planner 生成多个研究子任务。
+- 使用 LangGraph `Send` 并发执行子任务分支。
+- 调用 DuckDuckGo、Tavily 等搜索后端获取来源。
+- 为每个有搜索结果的任务生成流式摘要。
+- 聚合任务结果生成 Markdown 最终报告。
+- 最终报告生成失败时，根据已有任务摘要生成降级报告。
+- 通过 SSE 向前端发送任务状态、来源、摘要片段和最终报告。
+- 前端展示任务列表、来源链接、流式摘要、错误信息及最终报告。
+- 可选地将最终报告保存为本地 Markdown 笔记。
+- 提供离线 Mock 全链路测试和需要真实外部服务的验收脚本。
 
-* ⚡️ **Map-Reduce 高并发工作流设计**
-    * 应用 LangGraph 的 `Send` API 实现图状态的动态扇出（Fan-out），构建多子任务并行检索与归约架构。
-    * 突破传统串行 Agent 的效率瓶颈，将单次深研的**平均耗时从 5 分钟缩短至 1 分钟以内**。
-* 🌊 **高并发调度与全双工流式网关**
-    * 基于 `asyncio.to_thread` 与跨线程队列（`asyncio.Queue`）构建底层的**“生产者-消费者”隔离模型**，彻底斩断同步爬虫与大模型推理对事件循环的物理阻塞。
-    * 结合 FastAPI 搭建 POST+SSE 异步长连接网关，实现多 Worker 无阻塞调度与 **Token 级极低延迟**的打字机输出。
-* 👁️ **AOP 透明化监控体系 (Tool Calling Tracing)**
-    * 借助面向切面（AOP）编程思想挂载底层事件监听器，**无侵入式拦截**底层的工具调用过程。
-    * 将 AI 的思考链路、检索参数与执行进度实时抽离并流式推送，破解 Agent 运行的“黑盒化”痛点，实现核心链路的前端可视化监控。
-* 💾 **数据脱水管线与状态持久化**
-    * 设计 HTML 网页文本清洗管线，精细化剥离 DOM 噪音与无效标签，大幅提升大模型输入的**信息密度（SNR）**，Token 消耗骤减 90%。
-    * 开发 `NoteTool` 记忆工作区组件，引导大模型将中间推导结果 **Markdown 级物理落盘**，状态机纯指针化流转，赋予系统完备的**断点续传能力**并根治 Token 溢出风险。
+后端接口：
 
----
+| 方法 | 路径 | 用途 |
+| --- | --- | --- |
+| `GET` | `/healthz` | 健康检查 |
+| `POST` | `/research` | 非流式研究请求 |
+| `POST` | `/research/stream` | SSE 流式研究请求 |
 
-## 🛠️ 技术栈 (Tech Stack)
-
-| 层级 | 技术选型 | 核心工程角色 |
-|:---|:---|:---|
-| **后端框架** | FastAPI + Uvicorn | 异步高性能网关、SSE 流式事件推流 |
-| **工作流引擎** | LangGraph | 多智能体图状态机状态编排、Map-Reduce 动态扇出 |
-| **高并发组件** | Asyncio + ThreadPoolExecutor | 跨线程队列通信、物理线程池空间隔离（防阻塞） |
-| **监控/治理** | ContextVars + AOP Listener | 跨线程上下文追踪染色、工具调用无侵入式拦截 |
-| **数据脱水** | Trafilatura / BeautifulSoup | HTML 文本去噪、Markdown 格式亲和度映射 (SNR+) |
-| **前端框架** | Vue 3 (Composition API) + TS | 组件化开发、SSE 客户端流式联调、打字机渲染 |
-
----
-
-## 🏗️ 项目结构 (Project Structure)
-
-```text
-.
-├── backend/                  # Python 后端服务
-│   ├── src1/                 # 核心源码
-│   │   ├── main.py           # FastAPI 入口、REST API、SSE 网关路由
-│   │   ├── agent.py          # DeepResearchAgent 主控、LangGraph 拓扑图及条件边定义
-│   │   ├── models.py         # 全局状态模型 (SummaryState 引入 Reducer 机制)
-│   │   ├── config.py         # 运行参数定义与环境变量配置
-│   │   ├── prompts.py        # 包含 Tool Calling 负向硬约束的 Few-Shot 提示词模板
-│   │   ├── tenacity.py       # 外部网络检索网络层指数退避重试策略
-│   │   └── service/          
-│   │       ├── planner.py    # 任务动态拆解与状态恢复重载服务
-│   │       ├── search.py     # 多源搜索调度与反爬降级处理
-│   │       ├── note.py       # NoteTool 记忆组件，控制 Markdown 级物理落盘
-│   │       └── tool_events.py# AOP 监听器，基于 ContextVars 的跨线程调用追踪
-│   ├── pyproject.toml
-│   ├── .env.example          # 可提交的环境变量模板
-│   └── .env                  # 本地环境变量配置（不提交）
-└── frontend/                 # Vue 3 前端工程
-    ├── src/
-    │   ├── components/       # UI 组件库
-    │   │   ├── TaskList.vue  # 任务流可视化看板 (由 AOP 流式数据驱动)
-    │   │   └── TaskDetail.vue# Token 级打字机报告渲染组件
-    │   └── services/         
-    │       └── api.ts        # Fetch SSE 流式客户端事件解析联调
-
-```
-
----
-
-## 🔄 研究工作流拓扑 (Workflow Topology)
-
-系统内部基于 LangGraph 状态机实现无缝调度，其 Mermaid 拓扑图如下：
+## 系统架构
 
 ```mermaid
-graph TD
-    Client[Vue 3 前端] -->|1. POST 请求| Gateway(FastAPI SSE 网关)
-    Gateway -->|2. 初始化 State| Planner[Planner 任务规划]
-    
-    subgraph Map-Reduce 高并发调度层
-        Planner -->|3. Send API 动态扇出| Worker1(Search Worker 1)
-        Planner -->|3. Send API 动态扇出| Worker2(Search Worker 2)
-        Planner -->|3. Send API 动态扇出| WorkerN(Search Worker N)
-    end
-    
-    subgraph 数据脱水与持久化存储
-        Worker1 -->|4. HTML 清洗 SNR+| Dehydrate[脱水管线]
-        Worker1 -->|5. 规避 Token 溢出| NoteTool[(NoteTool Markdown 落盘)]
-    end
-    
-    subgraph AOP 旁路追踪
-        Worker1 -.->|6. 无侵入拦截| AOP[AOP 监听器]
-        AOP -.->|7. ContextVars 染色| Queue[asyncio.Queue 跨线程队列]
-    end
-    
-    Worker1 -->|8. Reducer 状态合并| Reporter[Reporter 报告聚合]
-    Worker2 -->|8. Reducer 状态合并| Reporter
-    WorkerN -->|8. Reducer 状态合并| Reporter
-    
-    Reporter -->|9. 最终交付| Gateway
-    Queue -->|10. call_soon_threadsafe| Gateway
-    Gateway -->|11. SSE 实时推流| Client
-
+flowchart LR
+    UI[Vue 3 前端] -->|POST /research/stream| API[FastAPI SSE 接口]
+    API --> Planner[Planner]
+    Planner -->|LangGraph Send| Task1[研究任务 1]
+    Planner -->|LangGraph Send| TaskN[研究任务 N]
+    Task1 --> Search[搜索服务]
+    TaskN --> Search
+    Search --> Summary[任务摘要]
+    Summary --> Reporter[最终报告生成]
+    Reporter --> Notes[可选 Markdown 笔记]
+    Planner -.状态事件.-> API
+    Search -.来源事件.-> API
+    Summary -.摘要片段.-> API
+    Reporter -.最终报告.-> API
+    API -->|SSE| UI
 ```
 
----
+主要模块：
 
-## 🔌 核心 API 接口与流式协议
+| 模块 | 职责 |
+| --- | --- |
+| `backend/src1/main.py` | FastAPI 入口、配置加载、REST 与 SSE 接口 |
+| `backend/src1/agent.py` | LangGraph 工作流、任务并发、事件发送和降级处理 |
+| `backend/src1/service/planner.py` | Planner 响应解析和任务模型转换 |
+| `backend/src1/service/search.py` | 搜索后端调用及上下文整理 |
+| `backend/src1/service/summarizer.py` | 单任务流式摘要 |
+| `backend/src1/service/reporter.py` | 最终报告及降级报告 |
+| `backend/src1/service/tool_events.py` | 条件启用的工具调用事件记录 |
+| `frontend/src/composables/useResearchState.ts` | SSE 事件到页面状态的映射 |
 
-### 1. 流式研究接口 (SSE)
+## 真实支持的技术特性
 
-* **路径**: `/research/stream`
-* **方法**: `POST`
-* **数据类型**: `text/event-stream`
+### 工作流
 
-**请求主体 (JSON):**
+- LangGraph 状态图包含 Planner、搜索与摘要、Reporter 三个阶段。
+- 子任务通过 LangGraph `Send` 扇出执行。
+- 阻塞式搜索调用通过 `asyncio.to_thread` 移出事件循环。
+- 单任务摘要使用线程与 `asyncio.Queue` 将同步模型流转成异步 SSE 事件。
+- 任务摘要和最终报告分别有硬超时配置。
 
-```json
-{
-  "topic": "2026年全球固态电池商业化落地进展与核心供应链阻碍分析",
-  "search_api": "tavily"
-}
+这些机制可以降低单个阻塞调用对事件循环的影响，但项目尚未完成生产环境并发基准测试，因此不承诺“多 Worker 完全无阻塞”。
 
-```
+### 模型服务
 
-**SSE 流式事件响应格式:**
-
-```text
-event: task_summary_chunk
-data: {"types": "task_summary_chunk", "content": "固"}
-
-event: task_summary_chunk
-data: {"types": "task_summary_chunk", "content": "态"}
-
-event: tool_call_event
-data: {"agent": "SearchWorker_1", "tool": "GoogleSearch", "status": "running", "query": "固态电池电解质"}
-
-```
-## ⚙️ 系统配置
-
-项目使用 [`backend/.env.example`](backend/.env.example) 作为环境变量模板。首次运行时复制该文件：
-
-### Windows PowerShell
-
-```powershell
-cd backend
-if (-not (Test-Path .env)) {
-    Copy-Item .env.example .env
-}
-```
-
-### macOS / Linux
-
-```bash
-cd backend
-[ -f .env ] || cp .env.example .env
-```
-
-随后根据本地运行环境编辑 `.env`。真实 API Key 只能写入本地 `.env`，不得提交到 Git。
-
-### 使用 Ollama
-
-```env
-LLM_PROVIDER=ollama
-LOCAL_LLM=llama3.2
-OLLAMA_BASE_URL=http://localhost:11434
-```
-
-请运行 `ollama list`，将 `LOCAL_LLM` 替换为本机已安装的模型。
-
-### 使用 LM Studio
-
-```env
-LLM_PROVIDER=lmstudio
-LLM_MODEL_ID=实际加载的模型ID
-LMSTUDIO_BASE_URL=http://localhost:1234/v1
-```
-
-### 使用 OpenAI 兼容服务
-
-```env
-LLM_PROVIDER=custom
-LLM_MODEL_ID=实际模型名称
-LLM_BASE_URL=https://example.com/v1
-LLM_API_KEY=仅写入本地.env的真实密钥
-```
+- Ollama。
+- LM Studio 的 OpenAI 兼容接口。
+- 自定义 OpenAI 兼容接口。
+- 可去除输出中的 `<think>...</think>` 内容。
 
 ### 搜索服务
 
-默认使用无需 API Key 的 DuckDuckGo：
+配置模型支持以下搜索后端：
 
-```env
-SEARCH_API=duckduckgo
+- `duckduckgo`
+- `tavily`
+- `perplexity`
+- `searxng`
+- `advanced`
+
+具体后端是否可用取决于本地网络、API Key 和对应服务配置。
+
+### SSE 与前端
+
+- 前端使用 `@microsoft/fetch-event-source` 接收 POST SSE。
+- 可以展示任务状态、搜索来源、流式摘要、最终报告和错误。
+- 用户可以中止前端请求并重新开始研究。
+- 后端保证流结束时发送一次 `done`；异常时先发送 `error`，再发送 `done`。
+
+### 笔记和工具调用事件
+
+- `ENABLE_NOTES=true` 时，最终报告可以保存为本地 Markdown 文件。
+- 当前工具注册表只注册了 `NoteTool`。
+- 只有同时设置 `ENABLE_NOTES=true` 和 `USE_TOOL_CALLING=true`，模型工具调用才会启用。
+- `ToolCallTracker` 可以记录已完成的工具调用，并在工作流检查点生成 `tool_call` SSE 事件。
+- 前端可以接收并展示 `tool_call` 事件。
+
+这是一项有限、条件启用的工具事件记录能力，不是基于 ContextVars 的完整 AOP 或实时可观测性系统。
+
+## 环境要求
+
+- Windows 10/11：支持仓库自带的一键启动脚本。
+- Python 3.10 或更高版本。
+- `uv` 包管理器。
+- Node.js `^20.19.0` 或 `>=22.12.0`。
+- npm。
+- 至少一个可用的模型服务：Ollama、LM Studio 或 OpenAI 兼容服务。
+- 如果使用需要凭据的搜索服务，需要对应 API Key。
+
+## 配置说明
+
+配置模板是 [`backend/.env.example`](backend/.env.example)。真实密钥只能写入被 Git 忽略的 `backend/.env`。
+
+首次配置：
+
+```powershell
+Copy-Item backend/.env.example backend/.env
 ```
 
-使用 Tavily 时配置：
+主要配置项：
 
-```env
-SEARCH_API=tavily
-TAVILY_API_KEY=仅写入本地.env的真实密钥
+| 配置项 | 说明 |
+| --- | --- |
+| `LLM_PROVIDER` | `ollama`、`lmstudio` 或 `custom` |
+| `LOCAL_LLM` | Ollama 模型名称 |
+| `LLM_API_KEY` | 自定义模型服务的 API Key |
+| `LLM_BASE_URL` | 自定义 OpenAI 兼容接口地址 |
+| `LLM_MODEL_ID` | LM Studio 或自定义服务的模型 ID |
+| `LLM_TIMEOUT` | 单次模型请求超时，单位为秒 |
+| `TASK_SUMMARY_TIMEOUT` | 单任务摘要硬超时 |
+| `REPORT_TIMEOUT` | 最终报告硬超时 |
+| `OLLAMA_BASE_URL` | Ollama 服务地址，代码会补全 `/v1` |
+| `LMSTUDIO_BASE_URL` | LM Studio OpenAI 兼容接口地址 |
+| `SEARCH_API` | 默认搜索后端 |
+| `TAVILY_API_KEY` | Tavily API Key |
+| `FETCH_FULL_PAGE` | 是否请求完整页面内容 |
+| `MAX_WEB_RESEARCH_LOOPS` | 搜索循环上限 |
+| `STRIP_THINKING_TOKENS` | 是否移除思考标签内容 |
+| `ENABLE_NOTES` | 是否启用本地笔记 |
+| `NOTES_WORKSPACE` | Markdown 笔记目录 |
+| `USE_TOOL_CALLING` | 是否允许模型调用已注册工具；当前只有 NoteTool |
+
+自定义 OpenAI 兼容服务示例：
+
+```dotenv
+LLM_PROVIDER=custom
+LLM_MODEL_ID=your-model-id
+LLM_BASE_URL=https://example.com/v1
+LLM_API_KEY=your-local-secret
 ```
 
-完整配置项及默认值请查看 [`backend/.env.example`](backend/.env.example)。
+不要将真实 Key 提交到仓库。
 
----
+## 一键启动
 
-## 🛠️ 快速开始
-
-### Windows 一键启动
-
-首次运行前完成依赖安装并配置 `backend/.env`：
+首次安装依赖：
 
 ```powershell
 cd backend
 uv sync --all-groups
+
 cd ../frontend
 npm ci
+
 cd ..
 ```
 
-随后在项目根目录运行：
+确认已经创建并填写 `backend/.env`，然后在仓库根目录运行：
 
 ```powershell
 .\scripts\dev.ps1
 ```
 
-脚本会检查配置、依赖和端口，启动 FastAPI 与 Vite，并等待两个服务可访问。按 `Ctrl+C` 可同时停止前后端进程。也可以自定义端口：
+脚本会：
+
+- 检查 `uv`、Node.js 和 npm。
+- 检查 `.env`、前后端依赖和端口。
+- 设置 Python UTF-8 环境变量。
+- 启动 FastAPI 与 Vite。
+- 等待健康检查和前端页面可访问。
+- 在按下 `Ctrl+C` 后停止本次启动的前后端进程。
+
+自定义端口：
 
 ```powershell
 .\scripts\dev.ps1 -BackendPort 8080 -FrontendPort 5174
 ```
 
-脚本会自动将前端 API 地址指向本次使用的后端端口。
+默认地址：
 
-### 手动启动
+- 前端：`http://127.0.0.1:5173`
+- 后端：`http://127.0.0.1:8000`
+- API 文档：`http://127.0.0.1:8000/docs`
 
-### 1. 首次配置后端
+## 手动启动
+
+后端：
 
 ```powershell
 cd backend
 uv sync --all-groups
-if (-not (Test-Path .env)) {
-    Copy-Item .env.example .env
-}
-```
-
-根据 [`backend/.env.example`](backend/.env.example) 编辑本地 `.env`。已有 `.env` 时不会覆盖。
-
-### 2. 启动后端
-
-```powershell
-cd backend
 uv run uvicorn src1.main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
-启动后可通过 `http://127.0.0.1:8000/healthz` 检查服务状态，通过 `http://127.0.0.1:8000/docs` 查看 API 文档。
-
-### 3. 安装并启动前端
-
-在另一个终端中运行：
+前端：
 
 ```powershell
 cd frontend
 npm ci
+$env:VITE_API_BASE_URL = "http://127.0.0.1:8000"
 npm run dev
 ```
 
-访问 `http://localhost:5173` 即可进入可视化多智能体交互大厅。
+生产构建预览：
 
-如需显式指定后端地址，可创建不提交到 Git 的 `frontend/.env.local`：
-
-```env
-VITE_API_BASE_URL=http://127.0.0.1:8000
+```powershell
+cd frontend
+npm run build
+npm run preview -- --host 127.0.0.1 --port 4173
 ```
 
-### 4. 验证前端生产构建
+## 测试命令
+
+后端完整测试：
+
+```powershell
+cd backend
+uv run pytest -q
+```
+
+离线 Mock 全链路：
+
+```powershell
+cd backend
+uv run pytest tests/test_stream_e2e_mock.py -q
+```
+
+当前新增的全链路测试与验收脚本代码检查：
+
+```powershell
+cd backend
+uv run ruff check tests/test_stream_e2e_mock.py scripts/run_live_e2e.py
+```
+
+前端类型检查和生产构建：
 
 ```powershell
 cd frontend
 npm run build
 ```
 
-构建成功后，静态资源输出到 `frontend/dist/`。该目录已被 Git 忽略，不需要提交。
+真实全链路验收需要先启动后端，并准备可用的模型、搜索服务和笔记配置：
 
----
+```powershell
+cd backend
+uv run python scripts/run_live_e2e.py `
+  --url "http://127.0.0.1:8000/research/stream" `
+  --topic "2026年主流Python异步Web框架的特点比较" `
+  --search-api "tavily" `
+  --timeout 600
+```
 
-## 📝 许可证
+验收结果会保存到 `backend/artifacts/e2e/<timestamp>/`。该目录已被 Git 忽略。
 
-本项目基于 **MIT License** 开源。
+## SSE 事件协议
 
----
+请求：
 
-*Developed with ❤️ by Cui Yongkang © 2026*
+```http
+POST /research/stream
+Content-Type: application/json
+Accept: text/event-stream
+```
+
+```json
+{
+  "topic": "2026年主流Python异步Web框架的特点比较",
+  "search_api": "tavily"
+}
+```
+
+服务端使用标准 SSE 数据帧，每条消息格式为：
+
+```text
+data: {"types":"status","message":"初始化研究流程"}
+
+```
+
+当前没有设置独立的 `event:` 字段，事件类型位于 JSON 的 `types` 字段。
+
+| `types` | 主要字段 | 含义 |
+| --- | --- | --- |
+| `status` | `message`、可选 `task_id` | 流程提示或可恢复异常提示 |
+| `todo_list` | `tasks`、`step` | Planner 生成的任务列表 |
+| `task_status` | `task_id`、`status`、可选 `summary`、`error_message` | 任务状态变化 |
+| `sources` | `task_id`、`latest_sources`、`backend` | 搜索来源及实际搜索后端 |
+| `task_summary_chunk` | `task_id`、`content` | 单任务摘要增量内容 |
+| `tool_call` | `event_id`、`agent`、`tool`、`parameters`、`result` | 条件启用的工具调用记录 |
+| `report_note` | `note_id`、`note_path` | 最终报告笔记信息 |
+| `final_report` | `report`、`degraded`、可选 `note_id` | Markdown 最终报告 |
+| `error` | `detail` | 流程级异常 |
+| `done` | 无 | SSE 研究流程结束 |
+
+任务状态当前可能包括：
+
+- `pending`
+- `in_progress`
+- `completed`
+- `skipped`
+- `error`
+
+## 已知限制
+
+- 系统依赖外部模型和搜索服务，可能出现连接重置、SSL EOF、限流或超时。
+- 并发摘要请求可能有部分任务失败；系统会保留成功任务并继续生成最终报告。
+- 最终报告模型失败时会返回降级报告，`final_report.degraded` 为 `true`。
+- 当前没有任务级检查点和断点续传；服务重启后不能恢复正在执行的任务。
+- 前端取消会中止浏览器请求，但不保证已经在线程中运行的后端搜索或模型调用立即停止。
+- 当前没有用户鉴权、权限隔离、限流、持久化任务队列或生产部署配置。
+- 后端历史源码尚未通过全量 Ruff 检查；当前只保证测试通过以及新增测试、验收脚本通过定向检查。
+- 笔记是本地 Markdown 文件，不是事务数据库。
+- 工具事件只覆盖已注册的 NoteTool，并且只在启用工具调用时记录；不是完整 AOP、链路追踪或实时监控。
+- 搜索来源质量取决于搜索提供商；系统没有自动验证网页事实或来源可信度。
+- 项目尚未建立正式性能基准，不能据此声称固定吞吐量、固定耗时或 Token 节省比例。
+- 上下文有长度限制和截断保护，但不能保证彻底消除所有模型上下文溢出问题。
+
+## License
+
+MIT

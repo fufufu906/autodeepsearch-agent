@@ -33,3 +33,15 @@ Thumbs.db
 # --- Runtime logs ---
 startup*.log
 backend/artifacts/e2e/
+
+# --- Test and coverage output ---
+.coverage
+coverage.json
+htmlcov/
+.pytest_cache/
+
+# --- Temporary requests ---
+request.json
+
+# --- Runtime notes ---
+backend/notes/note_*.md
