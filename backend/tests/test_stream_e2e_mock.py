@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from unittest.mock import patch
 
+import pytest
 from fastapi.testclient import TestClient
 
 from src1.agent import DeepResearchAgent
@@ -56,7 +57,8 @@ def parse_sse(text: str) -> list[dict]:
     ]
 
 
-def test_mock_full_research_event_chain(monkeypatch) -> None:
+@pytest.fixture
+def mock_stream_client():
     config = Configuration(
         llm_provider="ollama",
         local_llm="mock-model",
@@ -74,6 +76,20 @@ def test_mock_full_research_event_chain(monkeypatch) -> None:
     agent._tool_tracker = ToolCallTracker(None)
     agent._last_search_notices = []
     agent.note_tool = None
+    app = create_app()
+
+    with (
+        patch.object(Configuration, "from_env", return_value=config),
+        patch("src1.main.DeepResearchAgent", return_value=agent),
+        TestClient(app) as client,
+    ):
+        yield client
+
+
+def test_mock_full_research_event_chain(
+    monkeypatch,
+    mock_stream_client,
+) -> None:
 
     def fixed_search(_query, _config, _loop_count):
         return (
@@ -92,17 +108,10 @@ def test_mock_full_research_event_chain(monkeypatch) -> None:
         )
 
     monkeypatch.setattr("src1.agent.dispatch_search", fixed_search)
-    app = create_app()
-
-    with (
-        patch.object(Configuration, "from_env", return_value=config),
-        patch("src1.main.DeepResearchAgent", return_value=agent),
-        TestClient(app) as client,
-    ):
-        response = client.post(
-            "/research/stream",
-            json={"topic": "Python 异步 Web 框架比较"},
-        )
+    response = mock_stream_client.post(
+        "/research/stream",
+        json={"topic": "Python 异步 Web 框架比较"},
+    )
 
     assert response.status_code == 200
     events = parse_sse(response.text)
@@ -151,6 +160,54 @@ def test_mock_full_research_event_chain(monkeypatch) -> None:
     assert final_report["degraded"] is False
     assert "Mock 全链路执行成功" in final_report["report"]
 
+    assert event_types.count("final_report") == 1
+    assert event_types.count("done") == 1
+    assert event_types[-1] == "done"
+    assert not any(event["types"] == "error" for event in events)
+
+
+def test_stream_finishes_when_search_returns_empty(
+    monkeypatch,
+    mock_stream_client,
+) -> None:
+    def empty_search(_query, _config, _loop_count):
+        return (
+            {
+                "results": [],
+                "backend": "mock",
+                "answer": None,
+            },
+            ["没有搜索结果"],
+            None,
+            "mock",
+        )
+
+    monkeypatch.setattr("src1.agent.dispatch_search", empty_search)
+
+    response = mock_stream_client.post(
+        "/research/stream",
+        json={"topic": "没有搜索结果的研究主题"},
+    )
+
+    assert response.status_code == 200
+
+    events = parse_sse(response.text)
+    event_types = [event["types"] for event in events]
+    task_status_events = [
+        event for event in events if event["types"] == "task_status"
+    ]
+
+    assert [event["status"] for event in task_status_events] == [
+        "in_progress",
+        "skipped",
+    ]
+    assert any(
+        event["types"] == "status"
+        and event.get("message") == "没有搜索结果"
+        for event in events
+    )
+    assert "sources" not in event_types
+    assert "task_summary_chunk" not in event_types
     assert event_types.count("final_report") == 1
     assert event_types.count("done") == 1
     assert event_types[-1] == "done"
