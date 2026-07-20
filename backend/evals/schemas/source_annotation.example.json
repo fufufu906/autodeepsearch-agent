@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "run_id": "baseline_q001_repeat_1",
+  "question_id": "q001",
+  "annotation_method": "deterministic_sha256_top_5",
+  "annotator": "cbw",
+  "annotations": [
+    {
+      "canonical_url": "https://fastapi.tiangolo.com/async/",
+      "claim_text": "FastAPI支持基于ASGI的异步请求处理",
+      "accessible": true,
+      "relevant": true,
+      "supports_claim": true,
+      "duplicate": false,
+      "official_or_primary": true,
+      "valid": true,
+      "notes": "FastAPI官方文档"
+    }
+  ]
+}

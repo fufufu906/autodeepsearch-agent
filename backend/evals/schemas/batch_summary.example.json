@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "baseline_id": "eval-baseline-v0",
+  "git_commit": "cd523d16e2e852821256ab53c5ae2c8b6de9b17d",
+  "total_run_count": 24,
+  "successful_run_count": 20,
+  "run_completion_rate": 0.8333,
+  "total_task_count": 104,
+  "completed_task_count": 92,
+  "skipped_task_count": 8,
+  "error_task_count": 4,
+  "task_completion_rate": 0.8846,
+  "task_exception_rate": 0.1154,
+  "task_error_rate": 0.0385,
+  "task_skipped_rate": 0.0769,
+  "average_duration_seconds": 72.5,
+  "p95_duration_seconds": 138.2,
+  "p95_method": "nearest_rank",
+  "unique_source_count": 280,
+  "accessible_source_count": 252,
+  "accessible_source_ratio": 0.9,
+  "runs_without_sources": 1,
+  "manually_checked_source_count": 100,
+  "manually_valid_source_count": 76,
+  "manually_valid_source_ratio": 0.76,
+  "average_total_tokens": null,
+  "token_complete_run_count": 0,
+  "unrecovered_exception_run_count": 4,
+  "run_exception_rate": 0.1667,
+  "error_code_counts": {
+    "search_empty": 8,
+    "summary_timeout": 3,
+    "report_timeout": 1
+  },
+  "limitations": [
+    "P95基于24个问题的小规模评测集，不代表生产环境SLA",
+    "当前Token统计不可用"
+  ]
+}
