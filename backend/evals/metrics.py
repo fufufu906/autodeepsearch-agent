@@ -81,17 +81,40 @@ def aggregate_results(results: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
     unique_source_count = sum(
         int(item.get("unique_source_count", 0)) for item in records
     )
-    accessible_source_count = sum(
-        int(item.get("accessible_source_count", 0)) for item in records
+    source_checked_records = [
+        item
+        for item in records
+        if item.get("accessible_source_count") is not None
+    ]
+    checked_unique_source_count = sum(
+        int(item.get("unique_source_count", 0)) for item in source_checked_records
+    )
+    accessible_source_count = (
+        sum(
+            int(item["accessible_source_count"])
+            for item in source_checked_records
+        )
+        if source_checked_records
+        else None
     )
     runs_without_sources = sum(
         int(item.get("unique_source_count", 0)) == 0 for item in records
     )
-    manually_checked_source_count = sum(
-        int(item.get("manually_checked_source_count", 0)) for item in records
+    manual_records = [
+        item
+        for item in records
+        if item.get("manually_checked_source_count") is not None
+        and item.get("manually_valid_source_count") is not None
+    ]
+    manually_checked_source_count = (
+        sum(int(item["manually_checked_source_count"]) for item in manual_records)
+        if manual_records
+        else None
     )
-    manually_valid_source_count = sum(
-        int(item.get("manually_valid_source_count", 0)) for item in records
+    manually_valid_source_count = (
+        sum(int(item["manually_valid_source_count"]) for item in manual_records)
+        if manual_records
+        else None
     )
 
     token_complete_records = [
@@ -137,14 +160,20 @@ def aggregate_results(results: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
         "unique_source_count": unique_source_count,
         "accessible_source_count": accessible_source_count,
         "accessible_source_ratio": safe_ratio(
-            accessible_source_count, unique_source_count
-        ),
+            accessible_source_count, checked_unique_source_count
+        )
+        if accessible_source_count is not None
+        else None,
+        "source_check_run_count": len(source_checked_records),
         "runs_without_sources": runs_without_sources,
         "manually_checked_source_count": manually_checked_source_count,
         "manually_valid_source_count": manually_valid_source_count,
         "manually_valid_source_ratio": safe_ratio(
             manually_valid_source_count, manually_checked_source_count
-        ),
+        )
+        if manually_checked_source_count is not None
+        and manually_valid_source_count is not None
+        else None,
         "average_total_tokens": average_total_tokens,
         "token_complete_run_count": len(token_complete_records),
         "unrecovered_exception_run_count": unrecovered_exception_run_count,
@@ -153,4 +182,3 @@ def aggregate_results(results: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
         ),
         "error_code_counts": dict(sorted(error_code_counts.items())),
     }
-

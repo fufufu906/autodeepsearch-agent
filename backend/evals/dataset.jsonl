@@ -1,0 +1,4 @@
+{"question_id":"dev001","question":"比较 FastAPI 与 Flask 处理异步 API 请求时的主要差异。","category":"technology","enabled":true}
+{"question_id":"dev002","question":"分析向量数据库在 RAG 系统中的主要作用、适用场景和局限。","category":"technology","enabled":true}
+{"question_id":"dev003","question":"比较 PostgreSQL JSONB 与 MongoDB 文档存储的适用场景。","category":"technology","enabled":false}
+

@@ -48,4 +48,4 @@ backend/notes/note_*.md
 
 # --- Evaluation runtime output ---
 backend/evals/runtime/
-backend/evals/results/raw/
+backend/evals/results/

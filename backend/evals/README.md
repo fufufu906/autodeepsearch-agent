@@ -11,8 +11,12 @@
 | `schemas/run_result.example.json` | 单次研究运行的结果示例 |
 | `schemas/batch_summary.example.json` | 一批评测运行的汇总示例 |
 | `schemas/source_annotation.example.json` | 人工来源有效性标注示例 |
-| `dataset.jsonl` | 计划中的正式评测问题集，第二阶段创建 |
-| `results/raw/` | 原始运行结果，不提交到 Git |
+| `dataset.jsonl` | Runner 开发用问题；正式评测前替换为冻结的问题集 |
+| `dataset.py` | 加载并校验 JSONL 问题集 |
+| `runner.py` | 调用后端 SSE 接口，逐题保存并支持断点续跑 |
+| `metrics.py` | 计算单次成功条件与批次聚合指标 |
+| `source_checker.py` | 提取、规范化、抽样和检查来源 URL |
+| `results/` | 运行事件、报告和结果，不提交到 Git |
 | `runtime/` | 临时日志、笔记和中间产物，不提交到 Git |
 
 ## 评测流程
@@ -45,16 +49,41 @@ flowchart LR
 - P95 使用 Nearest Rank 方法；24个样本的P95只作为内部基线，不作为生产SLA。
 - 自动URL可访问性不等于内容有效性，语义支持关系必须经过人工标注。
 
-## 与现有验收脚本的关系
+## 运行 Runner
 
-`backend/scripts/run_live_e2e.py` 已经能够采集 SSE 事件、任务状态、报告、错误和总耗时，可作为正式 Runner 的基础，但其当前 `passed` 字段是端到端验收门槛，不是本目录定义的正式评测成功指标。
+先启动后端：
 
-正式 Runner 需要进一步实现：
+```powershell
+uv run uvicorn src1.main:app --host 127.0.0.1 --port 8000
+```
 
-- 将任务成功阈值从“简单多数”改为完成比例至少 `0.80`；
-- 在 Notes 关闭时，不以笔记文件是否创建作为成功条件；
-- 记录明确的结束原因、异常代码、来源和 Token 字段；
-- 支持批次结果聚合、P95、断点继续和人工来源标注。
+另开终端执行一个开发问题：
+
+```powershell
+uv run python -m evals.runner `
+  --dataset evals/dataset.jsonl `
+  --output evals/results/dev `
+  --question-id dev001
+```
+
+执行整个数据集：
+
+```powershell
+uv run python -m evals.runner `
+  --dataset evals/dataset.jsonl `
+  --output evals/results/baseline
+```
+
+默认启用断点续跑，存在终态运行 JSON 时会跳过对应 `run_id`。使用 `--no-resume` 可以明确覆盖并重跑；使用 `--check-sources` 可以在 Agent 完成后追加 URL 可访问性检查。
+
+Runner 会为每次运行写入：
+
+- `events/<run_id>.jsonl`：收到后立即刷新的 SSE 事件；
+- `reports/<run_id>.md`：最终报告；
+- `runs/<run_id>.json`：成功或失败的单次结构化结果；
+- `batch_summary.json`：当前目录全部终态结果的聚合指标。
+
+`backend/scripts/run_live_e2e.py` 仍用于端到端功能验收；其 `passed` 门槛与正式评测的 `run_success` 指标用途不同。
 
 ## 安全要求
 
@@ -63,12 +92,12 @@ flowchart LR
 - 不使用公司内部数据、个人隐私或未脱敏内容作为评测问题。
 - 原始网页和模型输出如果包含敏感信息，不应进入公开仓库。
 
-## 完成判定
+## 第二天完成判定
 
-第一天下午的指标定义工作只有在以下条件全部满足时才算完成：
-
-- 每个指标都有明确的分子、分母和缺失值处理方式；
-- 成功、失败、降级和异常可以同时被一致地描述；
-- P95算法、来源去重规则和人工抽检规则固定；
-- 三份示例JSON能够被标准JSON解析器读取；
-- 任意实现者仅依据文档即可得到相同计算结果。
+- 单题可绕过前端直接调用后端 SSE 接口；
+- 成功、HTTP失败、超时和不完整SSE都能形成终态记录；
+- 单题失败不终止后续问题；
+- 每题完成后立即原子写入结果并更新批次汇总；
+- 再次运行默认跳过已有 `run_id`；
+- Ctrl+C 后已经写入的结果保持有效；
+- 运行产物和敏感凭据不会提交到 Git。
