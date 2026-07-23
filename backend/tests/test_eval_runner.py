@@ -16,6 +16,20 @@ from evals.runner import (
 )
 
 
+def make_question(
+    question_id: str = "q1",
+    question: str = "question",
+) -> EvaluationQuestion:
+    return EvaluationQuestion(
+        question_id=question_id,
+        question=question,
+        category="technology",
+        difficulty="medium",
+        expected_source_types=("official", "primary"),
+        time_anchor=None,
+    )
+
+
 def make_settings(tmp_path: Path, **overrides) -> RunnerSettings:
     values = {
         "baseline_id": "eval-test-v0",
@@ -78,7 +92,7 @@ def test_parse_sse_line_and_consume_events() -> None:
 
     state = RunState(
         run_id="run",
-        question=EvaluationQuestion("q1", "question"),
+        question=make_question(),
         repeat_index=1,
         started_at="now",
     )
@@ -97,7 +111,7 @@ async def test_run_question_builds_success_result(tmp_path: Path) -> None:
         transport=httpx.MockTransport(handler),
     ) as client:
         result, report = await run_question(
-            EvaluationQuestion("q1", "question"),
+            make_question(),
             1,
             make_settings(tmp_path),
             tmp_path / "events.jsonl",
@@ -110,6 +124,9 @@ async def test_run_question_builds_success_result(tmp_path: Path) -> None:
     assert result["task_completion_ratio"] == 0.8
     assert result["received_done"] is True
     assert result["unique_sources"] == ["https://example.com/a"]
+    assert result["difficulty"] == "medium"
+    assert result["expected_source_types"] == ["official", "primary"]
+    assert result["time_anchor"] is None
     assert result["token_measurement_method"] == "unavailable"
     assert report == "final report"
     assert (tmp_path / "events.jsonl").read_text(encoding="utf-8")
@@ -124,7 +141,7 @@ async def test_run_question_records_threshold_failure(tmp_path: Path) -> None:
         transport=httpx.MockTransport(handler),
     ) as client:
         result, _ = await run_question(
-            EvaluationQuestion("q1", "question"),
+            make_question(),
             1,
             make_settings(tmp_path),
             tmp_path / "events.jsonl",
@@ -144,7 +161,7 @@ async def test_run_question_records_http_failure(tmp_path: Path) -> None:
         transport=httpx.MockTransport(handler),
     ) as client:
         result, _ = await run_question(
-            EvaluationQuestion("q1", "question"),
+            make_question(),
             1,
             make_settings(tmp_path),
             tmp_path / "events.jsonl",
@@ -168,7 +185,7 @@ async def test_run_question_records_timeout(tmp_path: Path) -> None:
         transport=httpx.MockTransport(handler),
     ) as client:
         result, _ = await run_question(
-            EvaluationQuestion("q1", "question"),
+            make_question(),
             1,
             make_settings(tmp_path, timeout_seconds=0.001),
             tmp_path / "events.jsonl",
@@ -194,8 +211,8 @@ async def test_batch_continues_and_resume_skips_existing_results(
         return sse_response(successful_events())
 
     questions = [
-        EvaluationQuestion("q1", "fails"),
-        EvaluationQuestion("q2", "succeeds"),
+        make_question("q1", "fails"),
+        make_question("q2", "succeeds"),
     ]
     settings = make_settings(tmp_path)
     async with httpx.AsyncClient(
@@ -228,7 +245,7 @@ async def test_persisted_artifacts_redact_api_keys(tmp_path: Path) -> None:
         transport=httpx.MockTransport(handler),
     ) as client:
         await run_batch(
-            [EvaluationQuestion("q1", "question")],
+            [make_question()],
             settings,
             client=client,
         )
@@ -240,4 +257,3 @@ async def test_persisted_artifacts_redact_api_keys(tmp_path: Path) -> None:
     )
     assert secret not in persisted
     assert "[REDACTED]" in persisted
-

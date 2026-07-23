@@ -4,8 +4,22 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, cast
+
+Difficulty = Literal["easy", "medium", "hard"]
+ALLOWED_DIFFICULTIES = {"easy", "medium", "hard"}
+ALLOWED_SOURCE_TYPES = {
+    "official",
+    "primary",
+    "paper",
+    "pricing",
+    "company_report",
+    "independent",
+    "government",
+    "regulatory",
+}
 
 
 class DatasetError(ValueError):
@@ -18,7 +32,10 @@ class EvaluationQuestion:
 
     question_id: str
     question: str
-    category: str | None = None
+    category: str
+    difficulty: Difficulty
+    expected_source_types: tuple[str, ...]
+    time_anchor: str | None = None
     enabled: bool = True
     metadata: dict[str, Any] | None = None
 
@@ -34,6 +51,67 @@ def _require_nonempty_string(
             f"dataset line {line_number}: {field_name} must be a non-empty string"
         )
     return value.strip()
+
+
+def _parse_difficulty(item: dict[str, Any], line_number: int) -> Difficulty:
+    """Read and validate one question difficulty."""
+    difficulty = item.get("difficulty")
+    if difficulty not in ALLOWED_DIFFICULTIES:
+        allowed = ", ".join(sorted(ALLOWED_DIFFICULTIES))
+        raise DatasetError(
+            f"dataset line {line_number}: difficulty must be one of: {allowed}"
+        )
+    return cast(Difficulty, difficulty)
+
+
+def _parse_expected_source_types(
+    item: dict[str, Any],
+    line_number: int,
+) -> tuple[str, ...]:
+    """Read, validate, and deduplicate expected source types."""
+    raw_types = item.get("expected_source_types")
+    if not isinstance(raw_types, list) or not raw_types:
+        raise DatasetError(
+            f"dataset line {line_number}: expected_source_types must be "
+            "a non-empty list"
+        )
+
+    normalized: list[str] = []
+    for source_type in raw_types:
+        if not isinstance(source_type, str) or not source_type.strip():
+            raise DatasetError(
+                f"dataset line {line_number}: expected_source_types must "
+                "contain non-empty strings"
+            )
+        source_type = source_type.strip()
+        if source_type not in ALLOWED_SOURCE_TYPES:
+            allowed = ", ".join(sorted(ALLOWED_SOURCE_TYPES))
+            raise DatasetError(
+                f"dataset line {line_number}: unsupported source type "
+                f"{source_type!r}; allowed values: {allowed}"
+            )
+        if source_type not in normalized:
+            normalized.append(source_type)
+    return tuple(normalized)
+
+
+def _parse_time_anchor(item: dict[str, Any], line_number: int) -> str | None:
+    """Read and validate an optional ISO calendar date."""
+    time_anchor = item.get("time_anchor")
+    if time_anchor is None:
+        return None
+    if not isinstance(time_anchor, str):
+        raise DatasetError(
+            f"dataset line {line_number}: time_anchor must be "
+            "a YYYY-MM-DD string or null"
+        )
+    try:
+        date.fromisoformat(time_anchor)
+    except ValueError as exc:
+        raise DatasetError(
+            f"dataset line {line_number}: time_anchor must use YYYY-MM-DD"
+        ) from exc
+    return time_anchor
 
 
 def load_dataset(
@@ -74,11 +152,10 @@ def load_dataset(
             raise DatasetError(
                 f"dataset line {line_number}: enabled must be a boolean"
             )
-        category = item.get("category")
-        if category is not None and not isinstance(category, str):
-            raise DatasetError(
-                f"dataset line {line_number}: category must be a string or null"
-            )
+        category = _require_nonempty_string(item, "category", line_number)
+        difficulty = _parse_difficulty(item, line_number)
+        expected_source_types = _parse_expected_source_types(item, line_number)
+        time_anchor = _parse_time_anchor(item, line_number)
         metadata = item.get("metadata")
         if metadata is not None and not isinstance(metadata, dict):
             raise DatasetError(
@@ -91,6 +168,9 @@ def load_dataset(
                     question_id=current_id,
                     question=question,
                     category=category,
+                    difficulty=difficulty,
+                    expected_source_types=expected_source_types,
+                    time_anchor=time_anchor,
                     enabled=enabled,
                     metadata=metadata,
                 )
@@ -103,4 +183,3 @@ def load_dataset(
     if not questions:
         raise DatasetError("dataset contains no enabled questions")
     return questions
-

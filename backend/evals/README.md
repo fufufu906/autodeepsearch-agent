@@ -19,6 +19,19 @@
 | `results/` | 运行事件、报告和结果，不提交到 Git |
 | `runtime/` | 临时日志、笔记和中间产物，不提交到 Git |
 
+## 问题数据格式
+
+`dataset.jsonl` 每行包含一个独立 JSON 对象。正式问题必须声明类别、难度、期望来源类型和可选的时间锚点：
+
+```json
+{"question_id":"tech001","question":"研究问题","category":"technology","difficulty":"medium","expected_source_types":["official","primary"],"time_anchor":null,"enabled":true}
+```
+
+- `difficulty` 只允许 `easy`、`medium`、`hard`；
+- `expected_source_types` 必须是非空列表，允许值由 `dataset.py` 统一维护；
+- `time_anchor` 使用 `YYYY-MM-DD`，稳定问题使用 `null`；
+- 核心字段会进入单次运行结果，`metadata` 仅保存非核心扩展信息。
+
 ## 评测流程
 
 ```mermaid

@@ -3,6 +3,15 @@
   "baseline_id": "eval-baseline-v0",
   "run_id": "baseline_q001_repeat_1",
   "question_id": "q001",
+  "question": "比较FastAPI与Flask处理异步API请求时的主要差异。",
+  "category": "technology",
+  "difficulty": "medium",
+  "expected_source_types": [
+    "official",
+    "primary"
+  ],
+  "time_anchor": null,
+  "metadata": null,
   "repeat_index": 1,
   "git_commit": "cd523d16e2e852821256ab53c5ae2c8b6de9b17d",
   "started_at": "2026-07-20T15:00:00+08:00",
