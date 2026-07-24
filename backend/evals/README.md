@@ -13,6 +13,7 @@
 | `schemas/source_annotation.example.json` | 人工来源有效性标注示例 |
 | `dataset.jsonl` | Runner 开发用问题；正式评测前替换为冻结的问题集 |
 | `dataset.py` | 加载并校验 JSONL 问题集 |
+| `validate_formal_dataset.py` | 校验正式24题的ID、难度、类别、日期和工作量规则 |
 | `runner.py` | 调用后端 SSE 接口，逐题保存并支持断点续跑 |
 | `metrics.py` | 计算单次成功条件与批次聚合指标 |
 | `source_checker.py` | 提取、规范化、抽样和检查来源 URL |
@@ -31,6 +32,17 @@
 - `expected_source_types` 必须是非空列表，允许值由 `dataset.py` 统一维护；
 - `time_anchor` 使用 `YYYY-MM-DD`，稳定问题使用 `null`；
 - 核心字段会进入单次运行结果，`metadata` 仅保存非核心扩展信息。
+
+正式问题集固定为6类、每类4题；每类的 `001` 为 easy、`002` 和 `003` 为 medium、`004` 为 hard。动态技术、产品和商业问题统一使用 `2026-07-20`，并在问题正文中写明“截至2026年7月20日”。
+
+正式24题完成后运行严格校验：
+
+```powershell
+uv run python -m evals.validate_formal_dataset `
+  --dataset evals/dataset.jsonl
+```
+
+当前 `dataset.jsonl` 仍是Runner开发集，只有替换为24道正式问题后才应通过该命令。
 
 ## 评测流程
 
