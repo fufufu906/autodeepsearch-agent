@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "dataset_version": "eval-dataset-v1",
+  "baseline_id": "eval-baseline-v0",
+  "baseline_git_commit": "cd523d16e2e852821256ab53c5ae2c8b6de9b17d",
+  "frozen_at": "2026-07-24T15:31:41+08:00",
+  "time_anchor": "2026-07-20",
+  "candidate_count": 36,
+  "question_count": 24,
+  "category_count": 6,
+  "questions_per_category": 4,
+  "difficulty_distribution": {
+    "easy": 6,
+    "medium": 12,
+    "hard": 6
+  },
+  "selection_result": {
+    "keep": 24,
+    "drop": 12
+  },
+  "sha256": "1302604905a1b9880767e7f06a3107bc20d940468c616dccee5f69720e64e55a",
+  "pilot_question_ids": [
+    "tech-c03",
+    "trend-c06",
+    "fact-c05"
+  ],
+  "limitations": [
+    "Pilot runs validate question design and are excluded from formal baseline metrics.",
+    "The fact-c05 pilot was interrupted by a machine scheduling or suspension interval and timed out before source events were emitted."
+  ]
+}

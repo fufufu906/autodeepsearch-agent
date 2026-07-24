@@ -11,7 +11,12 @@
 | `schemas/run_result.example.json` | 单次研究运行的结果示例 |
 | `schemas/batch_summary.example.json` | 一批评测运行的汇总示例 |
 | `schemas/source_annotation.example.json` | 人工来源有效性标注示例 |
-| `dataset.jsonl` | Runner 开发用问题；正式评测前替换为冻结的问题集 |
+| `dataset.dev.jsonl` | Runner 开发与单题调试问题集 |
+| `dataset.candidates.jsonl` | 36道候选问题，冻结后不用于正式指标 |
+| `candidate_review.csv` | 候选题人工评分、选择结果和试跑备注 |
+| `dataset.jsonl` | 已冻结的24道正式评测问题 |
+| `dataset_manifest.json` | 正式数据集版本、分布、基线提交和SHA-256 |
+| `pilot_review.md` | 3道代表性问题的试跑审计记录 |
 | `dataset.py` | 加载并校验 JSONL 问题集 |
 | `validate_formal_dataset.py` | 校验正式24题的ID、难度、类别、日期和工作量规则 |
 | `runner.py` | 调用后端 SSE 接口，逐题保存并支持断点续跑 |
@@ -42,7 +47,7 @@ uv run python -m evals.validate_formal_dataset `
   --dataset evals/dataset.jsonl
 ```
 
-当前 `dataset.jsonl` 仍是Runner开发集，只有替换为24道正式问题后才应通过该命令。
+当前 `dataset.jsonl` 已冻结为 `eval-dataset-v1`，SHA-256 记录在 `dataset_manifest.json`。调试Runner时使用 `dataset.dev.jsonl`，不得用调试结果覆盖正式基线输出。
 
 ## 评测流程
 
@@ -86,7 +91,7 @@ uv run uvicorn src1.main:app --host 127.0.0.1 --port 8000
 
 ```powershell
 uv run python -m evals.runner `
-  --dataset evals/dataset.jsonl `
+  --dataset evals/dataset.dev.jsonl `
   --output evals/results/dev `
   --question-id dev001
 ```
