@@ -15,10 +15,12 @@
 | `dataset.candidates.jsonl` | 36道候选问题，冻结后不用于正式指标 |
 | `candidate_review.csv` | 候选题人工评分、选择结果和试跑备注 |
 | `dataset.jsonl` | 已冻结的24道正式评测问题 |
+| `dataset.pilot.jsonl` | 从正式集逐字段复制的6题预评测子集 |
 | `dataset_manifest.json` | 正式数据集版本、分布、基线提交和SHA-256 |
 | `pilot_review.md` | 3道代表性问题的试跑审计记录 |
 | `dataset.py` | 加载并校验 JSONL 问题集 |
 | `validate_formal_dataset.py` | 校验正式24题的ID、难度、类别、日期和工作量规则 |
+| `validate_preflight_results.py` | 验收6题预评测的事件、报告、URL、安全和汇总 |
 | `runner.py` | 调用后端 SSE 接口，逐题保存并支持断点续跑 |
 | `metrics.py` | 计算单次成功条件与批次聚合指标 |
 | `source_checker.py` | 提取、规范化、抽样和检查来源 URL |
@@ -103,6 +105,22 @@ uv run python -m evals.runner `
   --dataset evals/dataset.jsonl `
   --output evals/results/baseline
 ```
+
+执行每类1题的预评测：
+
+```powershell
+uv run python -m evals.runner `
+  --dataset evals/dataset.pilot.jsonl `
+  --output evals/results/preflight-v1 `
+  --repeats 1 `
+  --timeout 600
+
+uv run python -m evals.validate_preflight_results `
+  --output evals/results/preflight-v1 `
+  --write-report evals/results/preflight-v1/preflight_validation.json
+```
+
+预评测首轮不启用 `--check-sources`，只验收URL能否从SSE事件稳定提取。来源可访问性和人工有效性属于后续正式评测步骤。
 
 默认启用断点续跑，存在终态运行 JSON 时会跳过对应 `run_id`。使用 `--no-resume` 可以明确覆盖并重跑；使用 `--check-sources` 可以在 Agent 完成后追加 URL 可访问性检查。
 

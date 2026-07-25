@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "preflight_id": "preflight-v1",
+  "runner_release": "eval-runner-v1",
+  "baseline_id": "eval-baseline-v0",
+  "dataset_version": "eval-dataset-v1",
+  "baseline_git_commit": "cd523d16e2e852821256ab53c5ae2c8b6de9b17d",
+  "runner_source_git_commit": "f7fd92a1bd4a7c01d635d8f114da088f039863aa",
+  "executed_at": "2026-07-25",
+  "timezone": "Asia/Shanghai",
+  "formal_dataset_sha256": "1302604905a1b9880767e7f06a3107bc20d940468c616dccee5f69720e64e55a",
+  "pilot_dataset_sha256": "fabcbd0e403b3411cd599286c5e320f103d614abe049a9e214a38cf35197dfe2",
+  "question_ids": [
+    "tech002",
+    "trend004",
+    "product001",
+    "academic002",
+    "business004",
+    "fact001"
+  ],
+  "command": "uv run python -m evals.runner --dataset evals/dataset.pilot.jsonl --output evals/results/preflight-v1 --repeats 1 --timeout 600",
+  "validation_command": "uv run python -m evals.validate_preflight_results --output evals/results/preflight-v1 --write-report evals/results/preflight-v1/preflight_validation.json",
+  "output_directory": "backend/evals/results/preflight-v1",
+  "output_artifact_hashes": {
+    "batch_summary.json": "effed8524253d13a20cfaf1ebd053aa23b2b8d6d95444e13ef49cc5eb5aaf61b",
+    "preflight_validation.json": "77cec3eb4d0df1e06dd3388c8f48d029971b6aa1c6684fc71d58339b84a4fb0f"
+  },
+  "result": {
+    "validation_status": "passed",
+    "terminal_run_count": 6,
+    "successful_run_count": 6,
+    "run_completion_rate": 1.0,
+    "completed_task_count": 24,
+    "total_task_count": 24,
+    "task_completion_rate": 1.0,
+    "average_duration_seconds": 216.42633333333333,
+    "p95_duration_seconds": 256.767,
+    "unique_source_count": 109,
+    "degraded_report_count": 2,
+    "degraded_report_question_ids": [
+      "trend004",
+      "business004"
+    ],
+    "unrecovered_exception_run_count": 0,
+    "sensitive_match_count": 0
+  },
+  "checks": {
+    "terminal_json_present": true,
+    "sse_event_sequence_valid": true,
+    "terminal_task_statuses_valid": true,
+    "report_files_nonempty": true,
+    "url_extraction_recalculated": true,
+    "batch_summary_recalculated": true,
+    "sensitive_pattern_scan_passed": true,
+    "source_accessibility_checked": false,
+    "manual_source_validity_checked": false,
+    "token_usage_available": false
+  },
+  "observed_limitations": [
+    "trend004 and business004 reached the 150-second final-report timeout and emitted non-empty degraded reports.",
+    "One Tavily request in fact001 timed out during a TLS handshake; the Agent recovered and completed the task, but did not emit this recovered search exception as an SSE error event.",
+    "The recovered Tavily exception was visible in the live backend log but is not represented in the persisted Runner error records.",
+    "P95 is based on six preflight questions and is not a production SLA.",
+    "URL extraction was validated, but URL accessibility and semantic source validity were intentionally deferred."
+  ]
+}
