@@ -122,6 +122,30 @@ uv run python -m evals.validate_preflight_results `
 
 预评测首轮不启用 `--check-sources`，只验收URL能否从SSE事件稳定提取。来源可访问性和人工有效性属于后续正式评测步骤。
 
+### qwen3.7-max 独立基线
+
+`eval-baseline-v0`继续保留`qwen3.7-plus`，不得移动旧标签或修改其冻结配置。使用`qwen3.7-max`时必须显式指定新配置和新输出目录：
+
+```powershell
+uv run python -m evals.runner `
+  --config evals/eval_config.qwen37-max-v1.yaml `
+  --dataset evals/dataset.pilot.jsonl `
+  --output evals/results/preflight-qwen37-max-v1 `
+  --repeats 1 `
+  --timeout 600
+```
+
+六题预评测通过后，完整72次基线使用：
+
+```powershell
+uv run python -m evals.runner `
+  --config evals/eval_config.qwen37-max-v1.yaml `
+  --dataset evals/dataset.jsonl `
+  --output evals/results/baseline-qwen37-max-v1 `
+  --repeats 3 `
+  --timeout 600
+```
+
 默认启用断点续跑，存在终态运行 JSON 时会跳过对应 `run_id`。使用 `--no-resume` 可以明确覆盖并重跑；使用 `--check-sources` 可以在 Agent 完成后追加 URL 可访问性检查。
 
 Runner 会为每次运行写入：
