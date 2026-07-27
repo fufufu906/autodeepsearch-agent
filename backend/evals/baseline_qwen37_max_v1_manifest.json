@@ -1,0 +1,137 @@
+{
+  "schema_version": 1,
+  "baseline_id": "eval-baseline-qwen37-max-v1",
+  "status": "completed_with_systemic_external_failure",
+  "eligible_for_model_quality_comparison": false,
+  "eligible_for_end_to_end_reliability_analysis": true,
+  "model": {
+    "provider": "custom",
+    "provider_service": "dashscope",
+    "model_id": "qwen3.7-max",
+    "temperature": 0.0
+  },
+  "versions": {
+    "baseline_tag": "eval-baseline-qwen37-max-v1",
+    "baseline_git_commit": "cd804eb2bc2e1c5c2c6c7da211e7c5e1d38b0222",
+    "runner_release": "eval-runner-v1",
+    "runner_git_commit": "cd804eb2bc2e1c5c2c6c7da211e7c5e1d38b0222",
+    "dataset_version": "eval-dataset-v1"
+  },
+  "execution": {
+    "started_at": "2026-07-26T19:18:40+08:00",
+    "finished_at": "2026-07-26T23:07:47+08:00",
+    "timezone": "Asia/Shanghai",
+    "question_count": 24,
+    "repeats_per_question": 3,
+    "expected_run_count": 72,
+    "request_concurrency": 1,
+    "timeout_seconds": 600,
+    "command": "uv run python -m evals.runner --config evals/eval_config.qwen37-max-v1.yaml --dataset evals/dataset.jsonl --output evals/results/baseline-qwen37-max-v1 --repeats 3 --timeout 600",
+    "resume_count": 1,
+    "output_directory": "backend/evals/results/baseline-qwen37-max-v1"
+  },
+  "hashes": {
+    "formal_dataset_sha256": "1302604905a1b9880767e7f06a3107bc20d940468c616dccee5f69720e64e55a",
+    "evaluation_config_sha256": "e49de03fe889678fe9a6af4bd243ee16f8d694dd9d65bd159d0122ebd9d9cf2e",
+    "batch_summary_sha256": "8488a8772ea90399590a71132d353d5a2e784666b7e96e92eca447535ef324a0",
+    "external_incidents_sha256": "087a714fe9368768343d7933f0c6702a3bb9bac1fcb8465694acdc2568e71c29",
+    "backend_log_sha256": "009739d277091f959609f5d3c40516199474129315b7ef3ea50bdb3a75d4096c"
+  },
+  "artifact_integrity": {
+    "terminal_result_file_count": 72,
+    "event_file_count": 72,
+    "report_file_count": 72,
+    "unique_run_id_count": 72,
+    "questions_with_exactly_three_repeats": 24,
+    "batch_summary_recalculated": true,
+    "sensitive_pattern_scan_passed": true
+  },
+  "raw_metrics": {
+    "total_run_count": 72,
+    "successful_run_count": 24,
+    "failed_run_count": 48,
+    "run_completion_rate": 0.3333333333333333,
+    "total_task_count": 102,
+    "completed_task_count": 102,
+    "task_completion_rate": 1.0,
+    "average_duration_seconds": 63.197750000000006,
+    "p95_duration_seconds": 207.626,
+    "unique_source_count": 430,
+    "runs_without_sources": 48,
+    "unrecovered_exception_run_count": 48,
+    "run_exception_rate": 0.6666666666666666,
+    "degraded_successful_report_count": 2,
+    "token_usage_available": false
+  },
+  "successful_run_diagnostics": {
+    "successful_run_count": 24,
+    "average_duration_seconds": 187.751875,
+    "p95_duration_seconds": 225.331,
+    "note": "Diagnostic only. This filtered metric is not a replacement for the frozen all-run metric."
+  },
+  "category_results": [
+    {
+      "category": "technology",
+      "run_count": 12,
+      "successful_run_count": 12,
+      "failed_run_count": 0,
+      "unique_source_count": 213
+    },
+    {
+      "category": "technology_trend",
+      "run_count": 12,
+      "successful_run_count": 12,
+      "failed_run_count": 0,
+      "unique_source_count": 217
+    },
+    {
+      "category": "product_research",
+      "run_count": 12,
+      "successful_run_count": 0,
+      "failed_run_count": 12,
+      "unique_source_count": 0
+    },
+    {
+      "category": "academic_research",
+      "run_count": 12,
+      "successful_run_count": 0,
+      "failed_run_count": 12,
+      "unique_source_count": 0
+    },
+    {
+      "category": "business_analysis",
+      "run_count": 12,
+      "successful_run_count": 0,
+      "failed_run_count": 12,
+      "unique_source_count": 0
+    },
+    {
+      "category": "fact_check",
+      "run_count": 12,
+      "successful_run_count": 0,
+      "failed_run_count": 12,
+      "unique_source_count": 0
+    }
+  ],
+  "external_failure": {
+    "first_affected_run_id": "eval-baseline-qwen37-max-v1_product001_001",
+    "first_observed_at": "2026-07-26T23:07:03+08:00",
+    "service": "dashscope",
+    "http_status": 403,
+    "provider_error_type": "AllocationQuota.FreeTierOnly",
+    "message_summary": "The free quota was exhausted while the account was configured to use only the free tier.",
+    "affected_run_count": 48,
+    "recovered": false,
+    "failed_runs_selectively_rerun": false
+  },
+  "limitations": [
+    "The overall average duration is biased downward because 48 quota failures terminated in about one second.",
+    "The raw P95 and average duration must not be used to compare normal qwen3.7-max latency with another model.",
+    "Only technology and technology_trend completed before quota exhaustion, so category-level model quality comparisons are incomplete.",
+    "Provider quota errors are currently classified as unknown by the Runner error taxonomy.",
+    "Token usage is unavailable because the model integration does not expose complete usage for every call.",
+    "URL accessibility and manual semantic source validity were not checked in this execution.",
+    "The failed runs were retained and must not be replaced by selective reruns after adding funds."
+  ],
+  "next_action": "After resolving the provider quota, create a new baseline ID and output directory and rerun all 72 executions from the beginning."
+}
