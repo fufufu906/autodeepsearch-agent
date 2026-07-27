@@ -24,6 +24,7 @@
 | `runner.py` | 调用后端 SSE 接口，逐题保存并支持断点续跑 |
 | `metrics.py` | 计算单次成功条件与批次聚合指标 |
 | `source_checker.py` | 提取、规范化、抽样和检查来源 URL |
+| `source_audit.py` | 对冻结结果离线检查URL并生成确定性人工抽检清单 |
 | `results/` | 运行事件、报告和结果，不提交到 Git |
 | `runtime/` | 临时日志、笔记和中间产物，不提交到 Git |
 
@@ -154,6 +155,19 @@ Runner 会为每次运行写入：
 - `reports/<run_id>.md`：最终报告；
 - `runs/<run_id>.json`：成功或失败的单次结构化结果；
 - `batch_summary.json`：当前目录全部终态结果的聚合指标。
+
+冻结批次结束后，不重新调用Agent即可离线审计成功运行的来源：
+
+```powershell
+uv run python -m evals.source_audit `
+  --runs-dir evals/results/baseline-qwen37-max-v1/runs `
+  --output evals/results/baseline-qwen37-max-v1/source_audit `
+  --concurrency 10 `
+  --timeout 10 `
+  --manual-sample-size 5
+```
+
+检查结果逐条写入`accessibility_checks.jsonl`并支持断点续跑；`manual_review_queue.jsonl`只生成空标注模板，不能把自动可访问性当成人工有效性。
 
 `backend/scripts/run_live_e2e.py` 仍用于端到端功能验收；其 `passed` 门槛与正式评测的 `run_success` 指标用途不同。
 

@@ -1,0 +1,126 @@
+{
+  "schema_version": 1,
+  "audit_id": "source-audit-qwen37-max-v1",
+  "baseline_id": "eval-baseline-qwen37-max-v1",
+  "status": "automatic_checks_complete_manual_review_pending",
+  "generated_at": "2026-07-27T08:13:50+08:00",
+  "scope": {
+    "total_baseline_run_count": 72,
+    "included_successful_run_count": 24,
+    "excluded_failed_run_count": 48,
+    "included_categories": [
+      "technology",
+      "technology_trend"
+    ],
+    "exclusion_reason": "The remaining four categories failed before producing sources because the DashScope free quota was exhausted."
+  },
+  "method": {
+    "http_method": "GET",
+    "follow_redirects": true,
+    "timeout_seconds": 10,
+    "retry_policy": "Retry once for transport errors, timeouts, and HTTP 5xx.",
+    "concurrency": 10,
+    "accessible_status_range": "200-399",
+    "cross_run_deduplication": false,
+    "manual_sample_method": "sha256(question_id + canonical_url), first 5 per run",
+    "manual_sample_size_per_run": 5
+  },
+  "automatic_results": {
+    "cross_run_checked_source_count": 430,
+    "globally_unique_url_count": 296,
+    "accessible_source_count": 349,
+    "accessible_source_ratio": 0.8116279069767441,
+    "status_code_counts": {
+      "200": 347,
+      "202": 2,
+      "402": 1,
+      "403": 69,
+      "429": 6,
+      "503": 2,
+      "transport_error": 3
+    },
+    "category_results": [
+      {
+        "category": "technology",
+        "checked_source_count": 213,
+        "accessible_source_count": 165,
+        "accessible_source_ratio": 0.7746478873239436
+      },
+      {
+        "category": "technology_trend",
+        "checked_source_count": 217,
+        "accessible_source_count": 184,
+        "accessible_source_ratio": 0.847926267281106
+      }
+    ]
+  },
+  "manual_review": {
+    "queue_item_count": 120,
+    "automatic_accessible_item_count": 95,
+    "automatic_inaccessible_item_count": 25,
+    "completed_item_count": 0,
+    "manually_valid_source_ratio": null,
+    "required_fields": [
+      "claim_text",
+      "accessible",
+      "relevant",
+      "supports_claim",
+      "duplicate",
+      "official_or_primary",
+      "valid",
+      "notes"
+    ]
+  },
+  "domain_diagnostics": {
+    "most_frequent_domains": [
+      {
+        "domain": "medium.com",
+        "check_count": 27
+      },
+      {
+        "domain": "www.youtube.com",
+        "check_count": 19
+      },
+      {
+        "domain": "docs.astral.sh",
+        "check_count": 15
+      },
+      {
+        "domain": "python-poetry.org",
+        "check_count": 15
+      },
+      {
+        "domain": "fastapi.tiangolo.com",
+        "check_count": 12
+      }
+    ],
+    "largest_inaccessible_domain": {
+      "domain": "medium.com",
+      "inaccessible_check_count": 27,
+      "interpretation": "HTTP 403 may reflect automated-request blocking and does not prove that the content no longer exists."
+    }
+  },
+  "artifacts": {
+    "output_directory": "backend/evals/results/baseline-qwen37-max-v1/source_audit",
+    "accessibility_checks": {
+      "path": "accessibility_checks.jsonl",
+      "sha256": "4378e121315102caf59f70ab823c5e18117ab3634ce760e4e867ef8cac2e1fcc"
+    },
+    "manual_review_queue": {
+      "path": "manual_review_queue.jsonl",
+      "sha256": "3465f8c78cc1c5fbec4b7e5c946d14d9995c20ae62ebbdfe7f1db43e890b1db9"
+    },
+    "source_audit_summary": {
+      "path": "source_audit_summary.json",
+      "sha256": "d7d299fe52854070fe2c3d21a4ff0f5de3b5b2519b8332dfeb5ecc40f13d6a9e"
+    }
+  },
+  "limitations": [
+    "Automatic accessibility does not establish relevance, claim support, uniqueness, or source authority.",
+    "The manual review queue is intentionally unlabelled; no manual-validity metric is reported yet.",
+    "Only two of the six categories produced sources before provider quota exhaustion.",
+    "HTTP 403 and 429 may represent bot protection or rate limiting rather than missing content.",
+    "The audit is a post-run artifact and does not alter the frozen 72 run records or batch summary."
+  ],
+  "next_action": "Complete the 120-item manual review queue and calculate the manually valid source ratio without modifying automatic check records."
+}
