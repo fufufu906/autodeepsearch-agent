@@ -198,10 +198,15 @@ class ResilienceTests(unittest.TestCase):
 
     def test_stream_endpoint_emits_done_after_failure(self) -> None:
         class FailingResearchAgent:
-            def __init__(self, config: Configuration) -> None:
+            def __init__(
+                self,
+                config: Configuration,
+                checkpointer=None,
+            ) -> None:
                 self.config = config
+                self.checkpointer = checkpointer
 
-            async def run_stream(self, topic: str):
+            async def run_stream(self, topic: str, *, thread_id: str):
                 yield {"types": "status", "message": topic}
                 raise RuntimeError("boom")
 
@@ -225,10 +230,20 @@ class ResilienceTests(unittest.TestCase):
 
     def test_non_stream_endpoint_uses_async_agent_entrypoint(self) -> None:
         class AsyncResearchAgent:
-            def __init__(self, config: Configuration) -> None:
+            def __init__(
+                self,
+                config: Configuration,
+                checkpointer=None,
+            ) -> None:
                 self.config = config
+                self.checkpointer = checkpointer
 
-            async def arun(self, topic: str) -> SummaryStateOutput:
+            async def arun(
+                self,
+                topic: str,
+                *,
+                thread_id: str,
+            ) -> SummaryStateOutput:
                 return SummaryStateOutput(
                     running_summary="",
                     report_markdown=f"# {topic}",

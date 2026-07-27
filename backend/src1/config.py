@@ -13,6 +13,7 @@ ENV_FILE = BACKEND_DIR / ".env"
 load_dotenv(ENV_FILE, override=False)
 
 LLMProvider = Literal["ollama", "lmstudio", "custom"]
+CheckpointBackend = Literal["sqlite"]
 
 
 class SearchAPI(Enum):
@@ -116,12 +117,37 @@ class Configuration(BaseModel):
         title="Report Timeout",
         description="Hard deadline (seconds) for final report generation",
     )
+    checkpoint_backend: CheckpointBackend = Field(
+        default="sqlite",
+        title="Checkpoint Backend",
+        description="LangGraph checkpoint storage backend",
+    )
+    sqlite_checkpoint_path: str = Field(
+        default="./data/checkpoints.sqlite3",
+        title="SQLite Checkpoint Path",
+        description="SQLite database used by the LangGraph checkpointer",
+    )
 
     @field_validator("llm_provider", mode="before")
     @classmethod
     def normalize_provider(cls, value: Any) -> str:
         """Normalize provider names before validation."""
         return str(value).strip().lower()
+
+    @field_validator("checkpoint_backend", mode="before")
+    @classmethod
+    def normalize_checkpoint_backend(cls, value: Any) -> str:
+        """Normalize the checkpoint backend before validation."""
+        return str(value).strip().lower()
+
+    @field_validator("sqlite_checkpoint_path")
+    @classmethod
+    def validate_sqlite_checkpoint_path(cls, value: str) -> str:
+        """Reject an empty SQLite checkpoint path."""
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("SQLITE_CHECKPOINT_PATH cannot be empty")
+        return normalized
 
     @field_validator(
         "llm_api_key",
@@ -216,3 +242,10 @@ class Configuration(BaseModel):
     def resolved_model(self) -> str | None:
         """Resolve the configured model identifier."""
         return self.llm_model_id or self.local_llm
+
+    def resolved_sqlite_checkpoint_path(self) -> Path:
+        """Resolve a checkpoint path relative to the backend directory."""
+        path = Path(self.sqlite_checkpoint_path).expanduser()
+        if path.is_absolute():
+            return path.resolve()
+        return (BACKEND_DIR / path).resolve()

@@ -70,12 +70,14 @@ def mock_stream_client():
 
     agent = DeepResearchAgent.__new__(DeepResearchAgent)
     agent.config = config
+    agent.checkpointer = None
     agent.Planner = FixedPlanner()
     agent.summarizer = FixedSummarizer()
     agent.reporting = FixedReporter()
     agent._tool_tracker = ToolCallTracker(None)
     agent._last_search_notices = []
     agent.note_tool = None
+    agent.graph = agent._build_graph()
     app = create_app()
 
     with (

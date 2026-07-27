@@ -7,12 +7,13 @@ import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, AsyncIterator, Dict
+from uuid import uuid4
 
 if __package__ in (None, ""):
     # 通过将 backend 添加到 sys.path，允许从 backend/src1 运行 `python .\main.py`。
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from loguru import logger
@@ -20,6 +21,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from src1.agent import DeepResearchAgent
 from src1.config import Configuration, SearchAPI
+from src1.persistence import open_checkpointer
 
 # 添加控制台日志处理程序
 logger.add(
@@ -119,9 +121,16 @@ def create_app()-> FastAPI:
             logger.critical("启动配置校验失败: {}", safe_message)
             raise RuntimeError(f"启动配置无效: {safe_message}") from exc
 
-        application.state.configuration = config
-        log_startup_configuration(config)
-        yield
+        async with open_checkpointer(config) as checkpointer:
+            application.state.configuration = config
+            application.state.checkpointer = checkpointer
+            log_startup_configuration(config)
+            logger.info(
+                "LangGraph checkpointer ready: backend={} path={}",
+                config.checkpoint_backend,
+                config.resolved_sqlite_checkpoint_path(),
+            )
+            yield
 
     app = FastAPI(title="auto deepsearch", lifespan=lifespan)
 
@@ -138,11 +147,18 @@ def create_app()-> FastAPI:
         return {"status": "ok"}
 
     @app.post("/research", response_model=ResearchResponse)
-    async def run_research(payload: ResearchRequest) -> ResearchResponse:
+    async def run_research(
+        payload: ResearchRequest,
+        response: Response,
+    ) -> ResearchResponse:
+        thread_id = str(uuid4())
         try:
             config = _build_config(app.state.configuration, payload)
-            agent = DeepResearchAgent(config=config)
-            result = await agent.arun(payload.topic)
+            agent = DeepResearchAgent(
+                config=config,
+                checkpointer=app.state.checkpointer,
+            )
+            result = await agent.arun(payload.topic, thread_id=thread_id)
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
         except Exception as  e:
@@ -162,6 +178,7 @@ def create_app()-> FastAPI:
             }
             for item in result.todo_items
         ]
+        response.headers["X-Thread-ID"] = thread_id
         return ResearchResponse(
             report_markdown=(result.report_markdown or result.running_summary or ""),
             todo_items=todo_payload,
@@ -169,16 +186,23 @@ def create_app()-> FastAPI:
 
     @app.post("/research/stream")
     async def stream_research(payload: ResearchRequest) -> StreamingResponse:
+        thread_id = str(uuid4())
         try:
             config = _build_config(app.state.configuration, payload)
-            agent = DeepResearchAgent(config=config)
+            agent = DeepResearchAgent(
+                config=config,
+                checkpointer=app.state.checkpointer,
+            )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         async def event_iterator() -> AsyncIterator[str]:
             done_sent = False
             try:
-                async for event in agent.run_stream(payload.topic):
+                async for event in agent.run_stream(
+                    payload.topic,
+                    thread_id=thread_id,
+                ):
                     if event.get("types") == "done":
                         done_sent = True
                     yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
@@ -197,6 +221,7 @@ def create_app()-> FastAPI:
             headers={
                 "Cache-Control": "no-cache",
                 "Connection": "keep-alive",
+                "X-Thread-ID": thread_id,
             },
         )
 
@@ -211,6 +236,6 @@ if __name__ == "__main__":
         "src1.main:app",
         host="0.0.0.0",
         port=8000,
-        reload=True,
+        reload=False,
         log_level="info"
     )

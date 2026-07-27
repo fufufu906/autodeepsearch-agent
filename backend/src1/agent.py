@@ -16,6 +16,7 @@ from hello_agents import (
     ToolRegistry,
 )
 from hello_agents.tools import NoteTool
+from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.config import get_stream_writer
 from langgraph.constants import END, START
 from langgraph.graph import StateGraph
@@ -117,9 +118,10 @@ async def _consume_stream_queue(
 
 # ── state proxy ──────────────────────────────────────────────────────────────
 class _StateProxy:
-    """为了与服务层兼容，提供状态字典的属性访问视图。
-    现有服务（Planner、Summarizer、Reporter）需要 ``state.field`` 属性访问。
-    此代理将 LangGraph 的 ``TypedDict`` 状态桥接到该接口，无需复制
+    """Provide attribute-style state access for existing services.
+
+    Planner, Summarizer, and Reporter expect ``state.field`` access. This
+    proxy bridges LangGraph's ``TypedDict`` state without copying it.
     """
 
     _data: dict[str, Any]
@@ -159,8 +161,16 @@ def _make_initial_state(topic: str) -> SummaryState:
 
 # ── agent ────────────────────────────────────────────────────────────────────
 class DeepResearchAgent:
-    def __init__(self, config: Configuration | None = None) -> None:
+    """Orchestrate the deep-research LangGraph workflow."""
+
+    def __init__(
+        self,
+        config: Configuration | None = None,
+        checkpointer: BaseCheckpointSaver | None = None,
+    ) -> None:
+        """Initialize services and compile the graph with an optional saver."""
         self.config = config or Configuration.from_env()
+        self.checkpointer = checkpointer
         self.llm = self._init_llm()
         self.note_tool = (
             NoteTool(workspace=self.config.notes_workspace)
@@ -196,6 +206,7 @@ class DeepResearchAgent:
         self.summarizer = SummarizationService(self._summarizer_factory, self.config)
         self.reporting = ReportingService(self.report_agent, self.config)
         self._last_search_notices: list[str] = []
+        self.graph = self._build_graph()
 
     # ── llm helpers (unchanged) ───────────────────────────────────────────
     def _init_llm(self) -> HelloAgentsLLM:
@@ -350,14 +361,26 @@ class DeepResearchAgent:
         return self._tool_tracker._extract_note_id(response)
 
     # ── public API ────────────────────────────────────────────────────────
-    def run(self, topic: str) -> SummaryStateOutput:
-        return asyncio.run(self.arun(topic))
+    def run(
+        self,
+        topic: str,
+        *,
+        thread_id: str | None = None,
+    ) -> SummaryStateOutput:
+        """Run one research workflow synchronously."""
+        return asyncio.run(self.arun(topic, thread_id=thread_id))
 
-    async def arun(self, topic: str) -> SummaryStateOutput:
-        graph = self._build_graph()
+    async def arun(
+        self,
+        topic: str,
+        *,
+        thread_id: str | None = None,
+    ) -> SummaryStateOutput:
+        """Run one research workflow asynchronously."""
         initial: SummaryState = _make_initial_state(topic)
+        runtime_config = self._runtime_config(thread_id)
 
-        final = await graph.ainvoke(initial)
+        final = await self.graph.ainvoke(initial, config=runtime_config)
 
         return SummaryStateOutput(
             running_summary=final.get("running_summary") or "",
@@ -365,15 +388,35 @@ class DeepResearchAgent:
             todo_items=final.get("todo_items", []),
         )
 
-    async def run_stream(self, topic: str) -> AsyncIterator[dict[str, Any]]:
-        graph = self._build_graph()
+    async def run_stream(
+        self,
+        topic: str,
+        *,
+        thread_id: str | None = None,
+    ) -> AsyncIterator[dict[str, Any]]:
+        """Stream events from one research workflow."""
         initial: SummaryState = _make_initial_state(topic)
+        runtime_config = self._runtime_config(thread_id)
         yield {"types": "status", "message": "初始化研究流程"}
-        async for mode, chunk in graph.astream(initial, stream_mode=["custom"]):  # type: ignore
+        async for mode, chunk in self.graph.astream(  # type: ignore
+            initial,
+            config=runtime_config,
+            stream_mode=["custom"],
+        ):
             if mode == "custom":
                 inner = chunk.get("sse")
                 if inner is not None:
                     yield inner
+
+    def _runtime_config(self, thread_id: str | None) -> dict[str, Any] | None:
+        """Build the LangGraph config required by a persistent run."""
+        if self.checkpointer is None:
+            return None
+        if not thread_id:
+            raise ValueError(
+                "thread_id is required when checkpointer is enabled"
+            )
+        return {"configurable": {"thread_id": thread_id}}
 
     # ── graph construction ────────────────────────────────────────────────
     def _build_graph(self) -> Any:  # type: ignore
@@ -390,7 +433,7 @@ class DeepResearchAgent:
         builder.add_edge("search_and_summarize", "reporter")
         builder.add_edge("reporter", END)
 
-        return builder.compile()
+        return builder.compile(checkpointer=self.checkpointer)
 
     # ── node: planner ─────────────────────────────────────────────────────
     # 利用大模型的规划能力（Planner），
