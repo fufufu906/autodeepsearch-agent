@@ -49,3 +49,8 @@ backend/notes/note_*.md
 # --- Evaluation runtime output ---
 backend/evals/runtime/
 backend/evals/results/
+
+# --- Local persistence experiments ---
+backend/data/*.sqlite3
+backend/data/*.sqlite3-shm
+backend/data/*.sqlite3-wal
