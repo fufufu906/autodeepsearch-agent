@@ -1,0 +1,82 @@
+{
+  "schema_version": 1,
+  "preflight_id": "eval-preflight-deepseek-v4-flash-v1",
+  "status": "passed",
+  "evaluation_date": "2026-07-27",
+  "timezone": "Asia/Shanghai",
+  "purpose": "Qualify deepseek-v4-flash compatibility before persistence work; this is not a formal 72-run baseline.",
+  "runtime": {
+    "provider": "custom",
+    "provider_service": "deepseek",
+    "model": "deepseek-v4-flash",
+    "temperature": 0.0,
+    "search_provider": "tavily",
+    "request_concurrency": 1,
+    "timeout_seconds": 600
+  },
+  "versions": {
+    "runner_release": "eval-runner-v1",
+    "runner_git_commit": "fb948fa8c8a1d28edb6dae6d2223c048837867ee",
+    "dataset_version": "eval-dataset-v1"
+  },
+  "single_question_test": {
+    "question_id": "dev001",
+    "run_id": "eval-preflight-deepseek-v4-flash-v1_dev001_001",
+    "run_success": true,
+    "duration_seconds": 52.112,
+    "task_count": 4,
+    "completed_task_count": 4,
+    "received_final_report": true,
+    "received_done": true,
+    "final_report_chars": 7125,
+    "unique_source_count": 20,
+    "final_report_degraded": false
+  },
+  "six_question_preflight": {
+    "question_ids": [
+      "tech002",
+      "trend004",
+      "product001",
+      "academic002",
+      "business004",
+      "fact001"
+    ],
+    "run_count": 6,
+    "successful_run_count": 6,
+    "run_completion_rate": 1.0,
+    "total_task_count": 27,
+    "completed_task_count": 27,
+    "task_completion_rate": 1.0,
+    "average_duration_seconds": 55.0405,
+    "p95_duration_seconds": 64.247,
+    "unique_source_count": 121,
+    "degraded_report_count": 0,
+    "unrecovered_exception_run_count": 0,
+    "sensitive_match_count": 0,
+    "validation_status": "passed"
+  },
+  "artifact_integrity": {
+    "single_test_terminal_result_count": 1,
+    "single_test_event_file_count": 1,
+    "single_test_report_file_count": 1,
+    "pilot_terminal_result_count": 6,
+    "pilot_event_file_count": 6,
+    "pilot_report_file_count": 6
+  },
+  "hashes": {
+    "evaluation_config_sha256": "226beda9a644927ad350fcc9e6af293de6a1965b394848902398d9d9a037a65e",
+    "development_dataset_sha256": "f9392bd15f783b3075a6619fde08201c25d42a323dfe95a6e573648c7e7e0010",
+    "pilot_dataset_sha256": "fabcbd0e403b3411cd599286c5e320f103d614abe049a9e214a38cf35197dfe2",
+    "single_result_sha256": "09521f6aadb6307d9a2533b639c93c8097a7e898c3da672de09cc21bd09c0bb7",
+    "pilot_batch_summary_sha256": "de7b74aca0ba0dfb27c9052b6fdaaa4ad6a2f5f851691fae72e56d620dd5ead9",
+    "pilot_validation_sha256": "4fb951a90b2362ad1343ae670cda6e4452ad1d75f5695b22e7237b4595c60a44"
+  },
+  "limitations": [
+    "This preflight validates model and SSE workflow compatibility only.",
+    "URL extraction was validated, but source accessibility was not checked.",
+    "Token usage was unavailable.",
+    "The six-question P95 is not a production SLA.",
+    "Persistence changes require rerunning the six-question preflight before the formal 72-run baseline."
+  ],
+  "next_action": "Implement the persistence phase, rerun this six-question preflight against the frozen persistence commit, then create a new formal baseline ID for all 72 runs."
+}

@@ -149,6 +149,33 @@ uv run python -m evals.runner `
 
 默认启用断点续跑，存在终态运行 JSON 时会跳过对应 `run_id`。使用 `--no-resume` 可以明确覆盖并重跑；使用 `--check-sources` 可以在 Agent 完成后追加 URL 可访问性检查。
 
+### deepseek-v4-flash 持久化前预评测
+
+该配置只验证新模型与现有Agent、SSE协议和Runner是否兼容，不是正式72次基线：
+
+```powershell
+uv run python -m evals.runner `
+  --config evals/eval_config.deepseek-v4-flash-v1.yaml `
+  --dataset evals/dataset.dev.jsonl `
+  --output evals/results/dev-deepseek-v4-flash-v1 `
+  --question-id dev001 `
+  --repeats 1 `
+  --timeout 600
+
+uv run python -m evals.runner `
+  --config evals/eval_config.deepseek-v4-flash-v1.yaml `
+  --dataset evals/dataset.pilot.jsonl `
+  --output evals/results/preflight-deepseek-v4-flash-v1 `
+  --repeats 1 `
+  --timeout 600
+
+uv run python -m evals.validate_preflight_results `
+  --output evals/results/preflight-deepseek-v4-flash-v1 `
+  --write-report evals/results/preflight-deepseek-v4-flash-v1/preflight_validation.json
+```
+
+持久化阶段会改变Graph编译、状态保存和恢复路径，因此完成持久化后必须重新执行同一组6题，再创建新的正式baseline ID运行72次。
+
 Runner 会为每次运行写入：
 
 - `events/<run_id>.jsonl`：收到后立即刷新的 SSE 事件；
