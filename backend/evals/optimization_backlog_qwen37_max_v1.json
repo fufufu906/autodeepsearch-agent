@@ -1,0 +1,87 @@
+{
+  "schema_version": 1,
+  "baseline_id": "eval-baseline-qwen37-max-v1",
+  "scoring_method": "priority is ordered by observed impact first, then estimated implementation effort",
+  "items": [
+    {
+      "rank": 1,
+      "priority": "P0",
+      "title": "Provider额度预检与批次熔断",
+      "impact": "critical",
+      "effort": "small",
+      "evidence": "首个AllocationQuota.FreeTierOnly错误后仍执行47次同类失败运行。",
+      "implementation": "批次开始前执行一次不写入正式结果的provider canary；连续出现相同不可恢复provider错误时停止批次并保留已完成结果。",
+      "acceptance_criteria": "额度不可用时不启动正式批次；系统性错误触发后最多再产生1条诊断失败记录。"
+    },
+    {
+      "rank": 2,
+      "priority": "P0",
+      "title": "SSE终态与报告超时恢复",
+      "impact": "critical",
+      "effort": "medium",
+      "evidence": "成功定义同时依赖final_report、非空报告和done事件。",
+      "implementation": "为final_report与done增加独立超时、事件顺序校验、断线重连边界测试和可恢复状态持久化。",
+      "acceptance_criteria": "模拟SSE中断、报告超时和done缺失时均生成明确终态JSON，批次可从下一run_id继续。"
+    },
+    {
+      "rank": 3,
+      "priority": "P1",
+      "title": "Provider错误分类和运行可观测性",
+      "impact": "high",
+      "effort": "small",
+      "evidence": "48次额度错误均被Runner归类为unknown。",
+      "implementation": "增加provider_quota_exhausted、provider_auth_error、provider_rate_limit和provider_unavailable分类，并在batch_summary聚合。",
+      "acceptance_criteria": "已知provider错误不再进入unknown；汇总能按服务、HTTP状态和错误码统计。"
+    },
+    {
+      "rank": 4,
+      "priority": "P1",
+      "title": "报告降级原因埋点与恢复验证",
+      "impact": "high",
+      "effort": "medium",
+      "evidence": "24个成功运行中有2个final_report_degraded。",
+      "implementation": "记录报告器首选路径、超时、异常、回退路径和回退输出质量，并增加故障注入测试。",
+      "acceptance_criteria": "每个degraded报告都能定位到具体阶段和原因；回退报告仍满足引用与非空标准。"
+    },
+    {
+      "rank": 5,
+      "priority": "P1",
+      "title": "来源质量排序、官方来源约束与去重",
+      "impact": "high",
+      "effort": "medium",
+      "evidence": "430条来源可访问率81.16%，120条辅助抽检有效率47.50%，高频Medium来源全部返回403。",
+      "implementation": "优先官方或第一手来源，按域名权威性和引用覆盖排序；在任务内做规范URL与语义近重复去重。",
+      "acceptance_criteria": "新完整基线中来源可访问率不低于90%，人工抽检有效率不低于80%，且每份报告满足题目要求的官方来源数量。"
+    },
+    {
+      "rank": 6,
+      "priority": "P2",
+      "title": "真实Token usage埋点",
+      "impact": "medium",
+      "effort": "medium",
+      "evidence": "本基线prompt_tokens、completion_tokens和total_tokens均不可用。",
+      "implementation": "在Planner、任务总结和最终报告各调用层收集provider usage，并按run_id聚合；缺失时只记录estimated_tokens。",
+      "acceptance_criteria": "至少95%的成功运行具有真实total_tokens，并能按阶段拆分成本。"
+    },
+    {
+      "rank": 7,
+      "priority": "P2",
+      "title": "可靠性稳定后的受控并发",
+      "impact": "medium",
+      "effort": "large",
+      "evidence": "成功子集单并发平均耗时187.752秒，P95为225.331秒。",
+      "implementation": "增加可配置并发、provider限流器、退避重试和资源监控，使用新基线比较吞吐和错误率。",
+      "acceptance_criteria": "吞吐提升至少50%，同时完成率和来源质量不低于串行基线，且无明显429增长。"
+    },
+    {
+      "rank": 8,
+      "priority": "P3",
+      "title": "评测结果UI展示",
+      "impact": "low",
+      "effort": "medium",
+      "evidence": "现有JSON、Markdown和命令行输出已能支持评测决策。",
+      "implementation": "在核心可靠性问题解决后再展示运行状态、异常分布、来源审计和版本信息。",
+      "acceptance_criteria": "UI只读取冻结产物，不重新定义或篡改指标。"
+    }
+  ]
+}

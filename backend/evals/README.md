@@ -169,6 +169,25 @@ uv run python -m evals.source_audit `
 
 检查结果逐条写入`accessibility_checks.jsonl`并支持断点续跑；`manual_review_queue.jsonl`只生成空标注模板，不能把自动可访问性当成人工有效性。
 
+在冻结报告上执行可复现的引用落点辅助审阅：
+
+```powershell
+uv run python -m evals.manual_source_review `
+  --queue evals/results/baseline-qwen37-max-v1/source_audit/manual_review_queue.jsonl `
+  --reports-dir evals/results/baseline-qwen37-max-v1/reports `
+  --output evals/results/baseline-qwen37-max-v1/source_audit/manual_review_assisted.jsonl `
+  --summary evals/results/baseline-qwen37-max-v1/source_audit/manual_review_assisted_summary.json
+```
+
+该命令只在URL自动可访问且最终报告正文存在对应引用时标记`valid=true`，并固定写入`review_method=codex_assisted_citation_grounded_review`和`human_verified=false`。它是人工复核的预标注，不是人工有效来源比例。
+
+第7天报告产物：
+
+- `baseline_report_qwen37_max_v1.md`：完整15节基线报告；
+- `baseline_report_qwen37_max_v1_artifact.json`：通过Data Analytics校验的可视化报告；
+- `optimization_backlog_qwen37_max_v1.json`：按影响和工作量排序的P0–P3清单；
+- `resume_metrics_qwen37_max_v1.md`：可直接用于简历的量化表述和边界说明。
+
 `backend/scripts/run_live_e2e.py` 仍用于端到端功能验收；其 `passed` 门槛与正式评测的 `run_success` 指标用途不同。
 
 ## 安全要求

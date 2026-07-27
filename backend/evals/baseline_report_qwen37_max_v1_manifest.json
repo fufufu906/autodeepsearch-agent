@@ -1,0 +1,81 @@
+{
+  "schema_version": 1,
+  "report_id": "baseline-report-qwen37-max-v1",
+  "baseline_id": "eval-baseline-qwen37-max-v1",
+  "generated_at": "2026-07-27T10:54:01+08:00",
+  "status": "complete_with_external_failure_limitations",
+  "artifact_validation": {
+    "validator": "dataAnalyticsWidgets.validate_artifact",
+    "passed": true,
+    "surface": "report",
+    "dataset_count": 5,
+    "source_count": 4,
+    "snapshot_status": "ready"
+  },
+  "delivery": {
+    "renderer": "dataAnalyticsWidgets.render_artifact",
+    "rendered": true
+  },
+  "versions": {
+    "baseline_git_commit": "cd804eb2bc2e1c5c2c6c7da211e7c5e1d38b0222",
+    "baseline_tag": "eval-baseline-qwen37-max-v1",
+    "runner_tag": "eval-runner-v1",
+    "results_tag": "eval-baseline-qwen37-max-v1-results",
+    "dataset_version": "eval-dataset-v1"
+  },
+  "metrics": {
+    "total_run_count": 72,
+    "successful_run_count": 24,
+    "run_completion_rate": 0.3333333333333333,
+    "conditional_task_completion_rate": 1.0,
+    "average_duration_all_seconds": 63.19775,
+    "p95_duration_all_seconds": 207.626,
+    "average_duration_success_seconds": 187.751875,
+    "p95_duration_success_seconds": 225.331,
+    "source_accessible_ratio": 0.8116279069767441,
+    "human_valid_source_ratio": null,
+    "assisted_valid_source_ratio": 0.475,
+    "run_exception_rate": 0.6666666666666666,
+    "token_usage_available": false
+  },
+  "artifacts": [
+    {
+      "path": "backend/evals/dataset.jsonl",
+      "sha256": "1302604905a1b9880767e7f06a3107bc20d940468c616dccee5f69720e64e55a"
+    },
+    {
+      "path": "backend/evals/results/baseline-qwen37-max-v1/batch_summary.json",
+      "sha256": "8488a8772ea90399590a71132d353d5a2e784666b7e96e92eca447535ef324a0"
+    },
+    {
+      "path": "backend/evals/results/baseline-qwen37-max-v1/source_audit/manual_review_assisted.jsonl",
+      "sha256": "f5c253eb8837e0325e8243e99dffb838b5b7fb524e8d7d0b865aa4a4eadf2f1a"
+    },
+    {
+      "path": "backend/evals/results/baseline-qwen37-max-v1/source_audit/manual_review_assisted_summary.json",
+      "sha256": "2c612d6245ed04a0e8d7eac93344a059b122c2aba003f5e5c63ac00170e2f477"
+    },
+    {
+      "path": "backend/evals/baseline_report_qwen37_max_v1.md",
+      "sha256": "297ddabb8ceb52dafb924b60e816d711af48046601084dae7e5932946dbfddef"
+    },
+    {
+      "path": "backend/evals/optimization_backlog_qwen37_max_v1.json",
+      "sha256": "8221bc125b7bba915a759f433c6744b45c23ed586a6dca044571a0d7a00b6474"
+    },
+    {
+      "path": "backend/evals/resume_metrics_qwen37_max_v1.md",
+      "sha256": "8042dc092eadc5dfd5fcbb4a43255ba95be8e944d3e95e9d38ae145a8d466af6"
+    },
+    {
+      "path": "backend/evals/baseline_report_qwen37_max_v1_artifact.json",
+      "sha256": "b4725c48efc7650e89f0a970ee3ba63d1b7c980078002b8d718a578b88364fdd"
+    }
+  ],
+  "limitations": [
+    "Only 24 runs in two categories completed before DashScope quota exhaustion.",
+    "The assisted valid-source ratio is not a human-verified metric.",
+    "All-run latency metrics are contaminated by 48 fast quota failures.",
+    "Token usage is unavailable."
+  ]
+}
