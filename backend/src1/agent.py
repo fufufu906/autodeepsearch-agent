@@ -5,23 +5,37 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
+import warnings
 from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
 from typing import Any, cast
 from urllib.parse import urlparse
 
-from hello_agents import (
-    HelloAgentsException,
-    HelloAgentsLLM,
-    ToolAwareSimpleAgent,
-    ToolRegistry,
-)
-from hello_agents.tools import NoteTool
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.config import get_stream_writer
 from langgraph.constants import END, START
 from langgraph.graph import StateGraph
 from langgraph.types import Send
+from pydantic import PydanticDeprecatedSince20
+
+# hello-agents 0.2.9 imports an unused memory model whose inner ``Config``
+# still follows Pydantic v1 syntax. Version 1.0.0 removes APIs this project
+# relies on, so isolate only this known upstream import warning until a
+# compatible release is available. Other Pydantic deprecations stay visible.
+with warnings.catch_warnings():
+    warnings.filterwarnings(
+        "ignore",
+        message=r"^Support for class-based `config` is deprecated",
+        category=PydanticDeprecatedSince20,
+        module=r"hello_agents\.memory\.base",
+    )
+    from hello_agents import (
+        HelloAgentsException,
+        HelloAgentsLLM,
+        ToolAwareSimpleAgent,
+        ToolRegistry,
+    )
+    from hello_agents.tools import NoteTool
 
 from src1.config import Configuration
 from src1.models import SearchArtifact, SummaryState, SummaryStateOutput, TodoItem
