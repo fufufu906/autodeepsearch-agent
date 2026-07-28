@@ -202,11 +202,19 @@ class ResilienceTests(unittest.TestCase):
                 self,
                 config: Configuration,
                 checkpointer=None,
+                repository=None,
             ) -> None:
                 self.config = config
                 self.checkpointer = checkpointer
+                self.repository = repository
 
-            async def run_stream(self, topic: str, *, thread_id: str):
+            async def run_stream(
+                self,
+                topic: str,
+                *,
+                run_id: str,
+                thread_id: str,
+            ):
                 yield {"types": "status", "message": topic}
                 raise RuntimeError("boom")
 
@@ -234,17 +242,22 @@ class ResilienceTests(unittest.TestCase):
                 self,
                 config: Configuration,
                 checkpointer=None,
+                repository=None,
             ) -> None:
                 self.config = config
                 self.checkpointer = checkpointer
+                self.repository = repository
 
             async def arun(
                 self,
                 topic: str,
                 *,
+                run_id: str,
                 thread_id: str,
             ) -> SummaryStateOutput:
                 return SummaryStateOutput(
+                    run_id=run_id,
+                    thread_id=thread_id,
                     running_summary="",
                     report_markdown=f"# {topic}",
                     todo_items=[_task()],

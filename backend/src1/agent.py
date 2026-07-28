@@ -8,6 +8,7 @@ import threading
 from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
 from typing import Any, cast
+from urllib.parse import urlparse
 
 from hello_agents import (
     HelloAgentsException,
@@ -23,7 +24,8 @@ from langgraph.graph import StateGraph
 from langgraph.types import Send
 
 from src1.config import Configuration
-from src1.models import SummaryState, SummaryStateOutput, TodoItem
+from src1.models import SearchArtifact, SummaryState, SummaryStateOutput, TodoItem
+from src1.persistence import SQLiteResearchRepository
 from src1.prompts import (
     report_writer_instructions,
     task_summarizer_instructions,
@@ -144,8 +146,21 @@ class _StateProxy:
             self._data[name] = value
 
 
-def _make_initial_state(topic: str) -> SummaryState:
+def _make_initial_state(
+    topic: str,
+    *,
+    run_id: str,
+    thread_id: str,
+) -> SummaryState:
+    if run_id != thread_id:
+        raise ValueError(
+            "SQLite validation stage requires thread_id == run_id"
+        )
     return {
+        "run_id": run_id,
+        "thread_id": thread_id,
+        "run_status": "created",
+        "current_phase": "created",
         "research_topic": topic,
         "search_query": "",
         "web_research_results": [],
@@ -156,6 +171,7 @@ def _make_initial_state(topic: str) -> SummaryState:
         "structured_report": None,
         "report_note_id": None,
         "report_note_path": None,
+        "search_artifacts_by_task": {},
     }
 
 
@@ -167,10 +183,12 @@ class DeepResearchAgent:
         self,
         config: Configuration | None = None,
         checkpointer: BaseCheckpointSaver | None = None,
+        repository: SQLiteResearchRepository | None = None,
     ) -> None:
         """Initialize services and compile the graph with an optional saver."""
         self.config = config or Configuration.from_env()
         self.checkpointer = checkpointer
+        self.repository = repository
         self.llm = self._init_llm()
         self.note_tool = (
             NoteTool(workspace=self.config.notes_workspace)
@@ -270,10 +288,69 @@ class DeepResearchAgent:
             "status": task.status,
             "summary": task.summary,
             "sources_summary": task.sources_summary,
+            "notices": list(task.notices),
             "note_id": task.note_id,
             "note_path": task.note_path,
             "stream_token": task.stream_token,
         }
+
+    @staticmethod
+    def _source_projections(
+        search_result: dict[str, Any],
+    ) -> list[dict[str, str]]:
+        """Extract deduplicated source metadata without page content."""
+        sources: list[dict[str, str]] = []
+        seen_urls: set[str] = set()
+        for result in search_result.get("results", []):
+            url = str(result.get("url") or result.get("href") or "").strip()
+            if not url or url in seen_urls:
+                continue
+            seen_urls.add(url)
+            sources.append(
+                {
+                    "url": url,
+                    "title": str(result.get("title") or ""),
+                    "domain": urlparse(url).netloc.lower(),
+                }
+            )
+        return sources
+
+    async def _update_run_projection(
+        self,
+        state: SummaryState,
+        *,
+        status: str,
+        current_phase: str,
+        error: str | None = None,
+    ) -> None:
+        """Update the business projection when a repository is configured."""
+        repository = getattr(self, "repository", None)
+        run_id = state.get("run_id")
+        if repository is not None and run_id:
+            await repository.update_run_status(
+                run_id=run_id,
+                status=status,
+                current_phase=current_phase,
+                error=error,
+            )
+
+    async def _upsert_task_projection(
+        self,
+        state: SummaryState,
+        task: TodoItem,
+    ) -> None:
+        """Project one task without persisting streamed chunks."""
+        repository = getattr(self, "repository", None)
+        run_id = state.get("run_id")
+        if repository is not None and run_id:
+            await repository.upsert_subtask(
+                run_id=run_id,
+                task_id=task.id,
+                title=task.title,
+                query=task.query,
+                status=task.status,
+                summary=task.summary,
+            )
 
     # ── note persistence (unchanged) ──────────────────────────────────────
     def _persist_final_report(
@@ -365,24 +442,34 @@ class DeepResearchAgent:
         self,
         topic: str,
         *,
-        thread_id: str | None = None,
+        run_id: str,
+        thread_id: str,
     ) -> SummaryStateOutput:
         """Run one research workflow synchronously."""
-        return asyncio.run(self.arun(topic, thread_id=thread_id))
+        return asyncio.run(
+            self.arun(topic, run_id=run_id, thread_id=thread_id)
+        )
 
     async def arun(
         self,
         topic: str,
         *,
-        thread_id: str | None = None,
+        run_id: str,
+        thread_id: str,
     ) -> SummaryStateOutput:
         """Run one research workflow asynchronously."""
-        initial: SummaryState = _make_initial_state(topic)
+        initial = _make_initial_state(
+            topic,
+            run_id=run_id,
+            thread_id=thread_id,
+        )
         runtime_config = self._runtime_config(thread_id)
 
         final = await self.graph.ainvoke(initial, config=runtime_config)
 
         return SummaryStateOutput(
+            run_id=run_id,
+            thread_id=thread_id,
             running_summary=final.get("running_summary") or "",
             report_markdown=final.get("structured_report"),
             todo_items=final.get("todo_items", []),
@@ -392,20 +479,99 @@ class DeepResearchAgent:
         self,
         topic: str,
         *,
-        thread_id: str | None = None,
+        run_id: str,
+        thread_id: str,
     ) -> AsyncIterator[dict[str, Any]]:
         """Stream events from one research workflow."""
-        initial: SummaryState = _make_initial_state(topic)
+        initial = _make_initial_state(
+            topic,
+            run_id=run_id,
+            thread_id=thread_id,
+        )
         runtime_config = self._runtime_config(thread_id)
-        yield {"types": "status", "message": "初始化研究流程"}
-        async for mode, chunk in self.graph.astream(  # type: ignore
+        if runtime_config is None:
+            raise ValueError("checkpointer is required for streaming runs")
+
+        await self.graph.aupdate_state(
+            runtime_config,
             initial,
+            as_node=START,
+        )
+        yield {
+            "types": "run_created",
+            "run_id": run_id,
+            "thread_id": thread_id,
+            "status": "created",
+        }
+        yield {
+            "types": "status",
+            "message": "初始化研究流程",
+            "run_id": run_id,
+        }
+        async for mode, chunk in self.graph.astream(  # type: ignore
+            None,
             config=runtime_config,
             stream_mode=["custom"],
         ):
             if mode == "custom":
                 inner = chunk.get("sse")
                 if inner is not None:
+                    inner.setdefault("run_id", run_id)
+                    yield inner
+
+    async def aget_run_state(self, thread_id: str) -> Any:
+        """Return the latest checkpoint snapshot for a thread."""
+        runtime_config = self._runtime_config(thread_id)
+        if runtime_config is None:
+            raise ValueError("checkpointer is required to query run state")
+        return await self.graph.aget_state(runtime_config)
+
+    async def aget_run_history(
+        self,
+        thread_id: str,
+        *,
+        limit: int = 50,
+    ) -> list[Any]:
+        """Return a bounded newest-first list of checkpoint snapshots."""
+        runtime_config = self._runtime_config(thread_id)
+        if runtime_config is None:
+            raise ValueError("checkpointer is required to query run history")
+        history: list[Any] = []
+        async for snapshot in self.graph.aget_state_history(runtime_config):
+            history.append(snapshot)
+            if len(history) >= limit:
+                break
+        return history
+
+    async def resume_stream(
+        self,
+        *,
+        run_id: str,
+        thread_id: str,
+    ) -> AsyncIterator[dict[str, Any]]:
+        """Resume a persisted run from its latest checkpoint."""
+        if run_id != thread_id:
+            raise ValueError(
+                "SQLite validation stage requires thread_id == run_id"
+            )
+        runtime_config = self._runtime_config(thread_id)
+        if runtime_config is None:
+            raise ValueError("checkpointer is required to resume a run")
+
+        yield {
+            "types": "run_resumed",
+            "run_id": run_id,
+            "thread_id": thread_id,
+        }
+        async for mode, chunk in self.graph.astream(  # type: ignore
+            None,
+            config=runtime_config,
+            stream_mode=["custom"],
+        ):
+            if mode == "custom":
+                inner = chunk.get("sse")
+                if inner is not None:
+                    inner.setdefault("run_id", run_id)
                     yield inner
 
     def _runtime_config(self, thread_id: str | None) -> dict[str, Any] | None:
@@ -419,21 +585,85 @@ class DeepResearchAgent:
         return {"configurable": {"thread_id": thread_id}}
 
     # ── graph construction ────────────────────────────────────────────────
-    def _build_graph(self) -> Any:  # type: ignore
+    def _build_graph(
+        self,
+        *,
+        interrupt_before: list[str] | None = None,
+    ) -> Any:  # type: ignore
         builder = StateGraph(cast(Any, SummaryState))  # type: ignore
 
+        builder.add_node("mark_planning", self._mark_planning_node)  # type: ignore
         builder.add_node("planner", self._planner_node)  # type: ignore
-        builder.add_node("search_and_summarize", self._search_and_summarize_node)  # type: ignore
+        builder.add_node("search_task", self._search_task_node)  # type: ignore
+        builder.add_node(
+            "prepare_summaries",
+            self._prepare_summaries_node,
+        )  # type: ignore
+        builder.add_node("summarize_task", self._summarize_task_node)  # type: ignore
+        builder.add_node("prepare_report", self._prepare_report_node)  # type: ignore
         builder.add_node("reporter", self._reporter_node)  # type: ignore
 
-        builder.add_edge(START, "planner")
+        builder.add_edge(START, "mark_planning")
+        builder.add_edge("mark_planning", "planner")
         builder.add_conditional_edges(
-            "planner", self._continue_to_search, ["search_and_summarize"]
+            "planner", self._continue_to_search, ["search_task"]
         )
-        builder.add_edge("search_and_summarize", "reporter")
+        builder.add_edge("search_task", "prepare_summaries")
+        builder.add_conditional_edges(
+            "prepare_summaries",
+            self._continue_to_summaries,
+            ["summarize_task"],
+        )
+        builder.add_edge("summarize_task", "prepare_report")
+        builder.add_edge("prepare_report", "reporter")
         builder.add_edge("reporter", END)
 
-        return builder.compile(checkpointer=self.checkpointer)
+        return builder.compile(
+            checkpointer=self.checkpointer,
+            interrupt_before=interrupt_before,
+        )
+
+    async def _mark_planning_node(
+        self,
+        state: SummaryState,
+    ) -> dict[str, Any]:
+        await self._update_run_projection(
+            state,
+            status="planning",
+            current_phase="planner",
+        )
+        return {
+            "run_status": "planning",
+            "current_phase": "planner",
+        }
+
+    async def _prepare_summaries_node(
+        self,
+        state: SummaryState,
+    ) -> dict[str, Any]:
+        await self._update_run_projection(
+            state,
+            status="researching",
+            current_phase="summarize",
+        )
+        return {
+            "run_status": "researching",
+            "current_phase": "summarize",
+        }
+
+    async def _prepare_report_node(
+        self,
+        state: SummaryState,
+    ) -> dict[str, Any]:
+        await self._update_run_projection(
+            state,
+            status="reporting",
+            current_phase="reporter",
+        )
+        return {
+            "run_status": "reporting",
+            "current_phase": "reporter",
+        }
 
     # ── node: planner ─────────────────────────────────────────────────────
     # 利用大模型的规划能力（Planner），
@@ -453,6 +683,28 @@ class DeepResearchAgent:
             task.stream_token = f"task_{task.id}"
             task.status = "pending"
 
+        repository = getattr(self, "repository", None)
+        run_id = state.get("run_id")
+        if repository is not None and run_id:
+            await repository.upsert_subtasks(
+                run_id=run_id,
+                tasks=[
+                    {
+                        "task_id": task.id,
+                        "title": task.title,
+                        "query": task.query,
+                        "status": task.status,
+                        "summary": task.summary,
+                    }
+                    for task in todo_items
+                ],
+            )
+            await repository.update_run_status(
+                run_id=run_id,
+                status="researching",
+                current_phase="search",
+            )
+
         writer(
             {
                 "sse": {
@@ -463,7 +715,11 @@ class DeepResearchAgent:
             }
         )
 
-        return {"todo_items": todo_items}
+        return {
+            "todo_items": todo_items,
+            "run_status": "researching",
+            "current_phase": "search",
+        }
 
     # ── conditional edge: fan-out via Send ────────────────────────────────
     # 清点前一步规划专家生产出的所有子任务链，
@@ -477,27 +733,52 @@ class DeepResearchAgent:
             fallback.status = "pending"
             return [
                 Send(
-                    "search_and_summarize",
+                    "search_task",
                     {
                         "_current_task": fallback,
                         "_task_step": 0,
+                        "run_id": state.get("run_id", ""),
+                        "thread_id": state.get("thread_id", ""),
                     },
                 )
             ]
         return [
             Send(
-                "search_and_summarize",
+                "search_task",
                 {
                     "_current_task": task,
                     "_task_step": index,
+                    "run_id": state.get("run_id", ""),
+                    "thread_id": state.get("thread_id", ""),
                 },
             )
             for index, task in enumerate(tasks, start=1)
         ]
 
+    def _continue_to_summaries(
+        self,
+        state: SummaryState,
+    ) -> list[Send]:
+        artifacts = state.get("search_artifacts_by_task", {})
+        research_topic = state.get("research_topic", "")
+        todo_items = state.get("todo_items", [])
+        return [
+            Send(
+                "summarize_task",
+                {
+                    "_search_artifact": artifact,
+                    "run_id": state.get("run_id", ""),
+                    "thread_id": state.get("thread_id", ""),
+                    "research_topic": research_topic,
+                    "todo_items": todo_items,
+                },
+            )
+            for artifact in artifacts.values()
+        ]
+
     # ── node: search & summarize (runs concurrently via Send) ─────────────
     # 报告进度 -> 并发搜索 -> 异常熔断 -> 组装上下文 -> 跨线程流式大模型摘要 -> 状态落盘。
-    async def _search_and_summarize_node(self, state: SummaryState) -> dict[str, Any]:
+    async def _search_task_node(self, state: SummaryState) -> dict[str, Any]:
         writer = get_stream_writer()  # SSE（Server-Sent Events）流式对讲机
         task: TodoItem = cast(TodoItem, state["_current_task"])
         step = state.get("_task_step", task.id)
@@ -506,6 +787,7 @@ class DeepResearchAgent:
         try:
             # ---  task_status: in_progress ---
             task.status = "in_progress"
+            await self._upsert_task_projection(state, task)
             writer(
                 {
                     "sse": {
@@ -585,13 +867,36 @@ class DeepResearchAgent:
                         }
                     }
                 )
-                return {"todo_items": [task]}
+                artifact: SearchArtifact = {
+                    "task": self._serialize_task(task),
+                    "step": step,
+                    "context": "",
+                    "sources_summary": "",
+                    "backend": backend,
+                    "notices": notices,
+                    "sources": [],
+                    "skip_summary": True,
+                }
+                await self._upsert_task_projection(state, task)
+                return {
+                    "search_artifacts_by_task": {task.id: artifact},
+                    "todo_items": [task],
+                }
 
             # --- prepare context ---
             sources_summary, context = prepare_research_context(
                 search_result, answer_text, self.config
             )
             task.sources_summary = sources_summary
+            source_projections = self._source_projections(search_result)
+            repository = getattr(self, "repository", None)
+            run_id = state.get("run_id")
+            if repository is not None and run_id:
+                await repository.upsert_sources(
+                    run_id=run_id,
+                    task_id=task.id,
+                    sources=source_projections,
+                )
 
             for ev in self._drain_tool_events(state, step=step):
                 ev.setdefault("stream_token", stoken)
@@ -615,138 +920,18 @@ class DeepResearchAgent:
                 }
             )
 
-            # --- streaming LLM summary ---
-            # 在单个工作线程中创建和使用 HTTP 流
-            # 以避免跨线程生成器消费。
-            summary_text: str
-            chunk_queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
-            loop = asyncio.get_running_loop()  # 跨线程
-            stream_cancelled = threading.Event()
-
-            def _enqueue_stream_item(item: tuple[str, Any]) -> None:
-                if stream_cancelled.is_set():
-                    return
-                try:
-                    loop.call_soon_threadsafe(chunk_queue.put_nowait, item)
-                except RuntimeError:
-                    # The graph may already have moved on after a hard timeout.
-                    return
-
-            # 纯后台线程中运行，负责拉取 LLM 响应流
-            def _run_llm_stream() -> None:
-                def getter() -> str:
-                    return ""
-
-                try:
-                    stream, getter = _make_stream()
-                    for chunk in stream:
-                        if stream_cancelled.is_set():
-                            return
-                        if chunk:
-                            _enqueue_stream_item(("chunk", chunk))
-                    _enqueue_stream_item(("done", getter()))
-                except Exception as exc:
-                    partial_summary = getter().strip()
-                    _enqueue_stream_item(("error", (exc, partial_summary)))
-
-            @network_retry_policy
-            def _make_stream():
-                return self.summarizer.stream_task_summary(
-                    cast(Any, _StateProxy(state)),
-                    task,
-                    context,  # type: ignore
-                )
-
-            worker_future = loop.run_in_executor(None, _run_llm_stream)  # type: ignore
-
-            summary_text = ""
-            summary_chunks: list[str] = []
-            summary_error: Exception | None = None
-            try:
-                async for kind, payload in _consume_stream_queue(
-                    chunk_queue,
-                    self.config.task_summary_timeout,
-                ):
-                    if kind == "chunk":
-                        summary_chunks.append(payload)
-                        writer(
-                            {
-                                "sse": {
-                                    "types": "task_summary_chunk",
-                                    "task_id": task.id,
-                                    "content": payload,
-                                    "step": step,
-                                    "note_id": task.note_id,
-                                    "stream_token": stoken,
-                                }
-                            }
-                        )
-                    elif kind == "done":
-                        summary_text = payload or "".join(summary_chunks)
-                    elif kind == "error":
-                        summary_error, partial_summary = payload
-                        summary_text = partial_summary or "".join(summary_chunks)
-            except TimeoutError:
-                summary_text = "".join(summary_chunks).strip()
-                summary_error = TimeoutError(
-                    f"任务摘要超过 {self.config.task_summary_timeout} 秒"
-                )
-            finally:
-                if summary_error is not None:
-                    stream_cancelled.set()
-                    worker_future.cancel()
-
-            if summary_error is not None:
-                logger.error(
-                    "Task %d LLM stream worker failed: %s",
-                    task.id,
-                    summary_error,
-                )
-                writer(
-                    {
-                        "sse": {
-                            "types": "task_summary_chunk",
-                            "task_id": task.id,
-                            "content": f"\n\n[AI 生成摘要时发生错误: {summary_error}]",
-                            "step": step,
-                            "note_id": task.note_id,
-                            "stream_token": stoken,
-                        }
-                    }
-                )
-
-            if summary_error is None:
-                task.summary = summary_text.strip() if summary_text else "暂无可用信息"
-                task.status = "completed"
-            else:
-                task.summary = (
-                    summary_text.strip()
-                    if summary_text
-                    else f"生成失败: {summary_error}"
-                )
-                task.status = "error"
-                task.notices.append(f"摘要流异常: {summary_error}")
-
-            for ev in self._drain_tool_events(state, step=step):
-                ev.setdefault("stream_token", stoken)
-                writer({"sse": ev})
-
-            status_event = {
-                "types": "task_status",
-                "task_id": task.id,
-                "status": task.status,
-                "summary": task.summary,
-                "sources_summary": task.sources_summary,
-                "note_id": task.note_id,
-                "note_path": task.note_path,
+            artifact: SearchArtifact = {
+                "task": self._serialize_task(task),
                 "step": step,
-                "stream_token": stoken,
+                "context": context,
+                "sources_summary": sources_summary,
+                "backend": backend,
+                "notices": notices,
+                "sources": source_projections,
+                "skip_summary": False,
             }
-            if summary_error is not None:
-                status_event["error_message"] = str(summary_error)
-            writer({"sse": status_event})
-
             return {
+                "search_artifacts_by_task": {task.id: artifact},
                 "web_research_results": [context],
                 "sources_gathered": [sources_summary],
                 "research_loop_count": 1,
@@ -772,7 +957,163 @@ class DeepResearchAgent:
                     }
                 }
             )
+            artifact: SearchArtifact = {
+                "task": self._serialize_task(task),
+                "step": step,
+                "context": "",
+                "sources_summary": task.sources_summary or "",
+                "backend": "unknown",
+                "notices": list(task.notices),
+                "sources": [],
+                "skip_summary": True,
+            }
+            await self._upsert_task_projection(state, task)
+            return {
+                "search_artifacts_by_task": {task.id: artifact},
+                "todo_items": [task],
+            }
+
+    async def _summarize_task_node(
+        self,
+        state: SummaryState,
+    ) -> dict[str, Any]:
+        writer = get_stream_writer()
+        artifact = state["_search_artifact"]
+        task = TodoItem(**artifact["task"])
+        step = artifact["step"]
+        context = artifact["context"]
+        stoken = task.stream_token or ""
+
+        if artifact["skip_summary"]:
+            await self._upsert_task_projection(state, task)
             return {"todo_items": [task]}
+
+        chunk_queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
+        loop = asyncio.get_running_loop()
+        stream_cancelled = threading.Event()
+
+        def _enqueue_stream_item(item: tuple[str, Any]) -> None:
+            if stream_cancelled.is_set():
+                return
+            try:
+                loop.call_soon_threadsafe(chunk_queue.put_nowait, item)
+            except RuntimeError:
+                return
+
+        @network_retry_policy
+        def _make_stream():
+            return self.summarizer.stream_task_summary(
+                cast(Any, _StateProxy(state)),
+                task,
+                context,
+            )
+
+        def _run_llm_stream() -> None:
+            def getter() -> str:
+                return ""
+
+            try:
+                stream, getter = _make_stream()
+                for chunk in stream:
+                    if stream_cancelled.is_set():
+                        return
+                    if chunk:
+                        _enqueue_stream_item(("chunk", chunk))
+                _enqueue_stream_item(("done", getter()))
+            except Exception as exc:
+                _enqueue_stream_item(("error", (exc, getter().strip())))
+
+        worker_future = loop.run_in_executor(None, _run_llm_stream)
+        summary_text = ""
+        summary_chunks: list[str] = []
+        summary_error: Exception | None = None
+
+        try:
+            async for kind, payload in _consume_stream_queue(
+                chunk_queue,
+                self.config.task_summary_timeout,
+            ):
+                if kind == "chunk":
+                    summary_chunks.append(payload)
+                    writer(
+                        {
+                            "sse": {
+                                "types": "task_summary_chunk",
+                                "task_id": task.id,
+                                "content": payload,
+                                "step": step,
+                                "note_id": task.note_id,
+                                "stream_token": stoken,
+                            }
+                        }
+                    )
+                elif kind == "done":
+                    summary_text = payload or "".join(summary_chunks)
+                elif kind == "error":
+                    summary_error, partial_summary = payload
+                    summary_text = partial_summary or "".join(summary_chunks)
+        except TimeoutError:
+            summary_text = "".join(summary_chunks).strip()
+            summary_error = TimeoutError(
+                f"任务摘要超过 {self.config.task_summary_timeout} 秒"
+            )
+        finally:
+            if summary_error is not None:
+                stream_cancelled.set()
+                worker_future.cancel()
+
+        if summary_error is None:
+            task.summary = summary_text.strip() if summary_text else "暂无可用信息"
+            task.status = "completed"
+        else:
+            logger.error(
+                "Task %d LLM stream worker failed: %s",
+                task.id,
+                summary_error,
+            )
+            task.summary = (
+                summary_text.strip()
+                if summary_text
+                else f"生成失败: {summary_error}"
+            )
+            task.status = "error"
+            task.notices.append(f"摘要流异常: {summary_error}")
+            writer(
+                {
+                    "sse": {
+                        "types": "task_summary_chunk",
+                        "task_id": task.id,
+                        "content": (
+                            "\n\n[AI 生成摘要时发生错误: "
+                            f"{summary_error}]"
+                        ),
+                        "step": step,
+                        "note_id": task.note_id,
+                        "stream_token": stoken,
+                    }
+                }
+            )
+
+        for event in self._drain_tool_events(state, step=step):
+            event.setdefault("stream_token", stoken)
+            writer({"sse": event})
+
+        status_event = {
+            "types": "task_status",
+            "task_id": task.id,
+            "status": task.status,
+            "summary": task.summary,
+            "sources_summary": task.sources_summary,
+            "note_id": task.note_id,
+            "note_path": task.note_path,
+            "step": step,
+            "stream_token": stoken,
+        }
+        if summary_error is not None:
+            status_event["error_message"] = str(summary_error)
+        writer({"sse": status_event})
+        await self._upsert_task_projection(state, task)
+        return {"todo_items": [task]}
 
     # ── node: reporter ────────────────────────────────────────────────────
     async def _reporter_node(self, state: SummaryState) -> dict[str, Any]:
@@ -820,6 +1161,25 @@ class DeepResearchAgent:
                 }
             )
 
-            return {"structured_report": report, "running_summary": report}
+            repository = getattr(self, "repository", None)
+            run_id = state.get("run_id")
+            if repository is not None and run_id:
+                await repository.upsert_report(
+                    run_id=run_id,
+                    markdown=report,
+                    degraded=report_degraded,
+                )
+                await repository.update_run_status(
+                    run_id=run_id,
+                    status="completed",
+                    current_phase="completed",
+                )
+
+            return {
+                "structured_report": report,
+                "running_summary": report,
+                "run_status": "completed",
+                "current_phase": "completed",
+            }
         finally:
             writer({"sse": {"types": "done"}})

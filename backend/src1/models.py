@@ -2,46 +2,95 @@
 
 import operator
 from dataclasses import dataclass, field
-from typing import List, Optional
+from typing import Any, List, Literal
 
 from typing_extensions import Annotated, TypedDict
 
 
 def task_reducer(existing: list, updates: list) -> list:
-    """按 ID 合并待办事项——将更新内容插入到现有条目中"""
+    """Merge task updates into existing items by ID."""
     by_id: dict[int, object] = {t.id: t for t in existing}
     for update in updates:
         by_id[update.id] = update
     return list(by_id.values())
 
 
+RunStatus = Literal[
+    "created",
+    "planning",
+    "researching",
+    "reporting",
+    "completed",
+    "interrupted",
+    "failed",
+]
+CurrentPhase = Literal[
+    "created",
+    "planner",
+    "search",
+    "summarize",
+    "reporter",
+    "completed",
+]
+
+
+class SourceProjection(TypedDict):
+    """Minimal source metadata stored in the business repository."""
+
+    url: str
+    title: str
+    domain: str
+
+
+class SearchArtifact(TypedDict):
+    """Persist one task's search output for resumable summarization."""
+
+    task: dict[str, Any]
+    step: int
+    context: str
+    sources_summary: str
+    backend: str
+    notices: list[str]
+    sources: list[SourceProjection]
+    skip_summary: bool
+
+
+def search_artifact_reducer(
+    existing: dict[int, SearchArtifact],
+    updates: dict[int, SearchArtifact],
+) -> dict[int, SearchArtifact]:
+    """Merge parallel search artifacts by task ID."""
+    return {**existing, **updates}
+
+
 @dataclass(kw_only=True)
 class TodoItem:
-    """单个待办任务项。"""
+    """Represent one research task."""
 
     id: int
     title: str
     intent: str
     query: str
     status: str = field(default="pending")
-    summary: Optional[str] = field(default=None)
-    sources_summary: Optional[str] = field(default=None)
+    summary: str | None = field(default=None)
+    sources_summary: str | None = field(default=None)
     notices: list[str] = field(default_factory=list)
-    note_id: Optional[str] = field(default=None)
-    note_path: Optional[str] = field(default=None)
-    stream_token: Optional[str] = field(default=None)
+    note_id: str | None = field(default=None)
+    note_path: str | None = field(default=None)
+    stream_token: str | None = field(default=None)
 
 
 class SummaryState(TypedDict, total=False):
-    """为深度研究工作流提供与 LangGraph 兼容的状态。
+    """Provide LangGraph-compatible deep research state.
 
-带有 reducer（``operator.add`` / ``task_reducer``）注解的字段
-
-会在并发节点返回片段时自动合并，从而
-
-取代对 ``threading.Lock`` 的需求。
+    Reducer-annotated fields merge updates returned by parallel nodes
+    without requiring a threading lock.
     """
 
+    run_id: str
+    thread_id: str
+    run_status: RunStatus
+    current_phase: CurrentPhase
     research_topic: str
     search_query: str
     web_research_results: Annotated[list, operator.add]
@@ -49,21 +98,32 @@ class SummaryState(TypedDict, total=False):
     research_loop_count: Annotated[int, operator.add]
     running_summary: str
     todo_items: Annotated[list, task_reducer]
-    structured_report: Optional[str]
-    report_note_id: Optional[str]
-    report_note_path: Optional[str]
+    structured_report: str | None
+    report_note_id: str | None
+    report_note_path: str | None
+    search_artifacts_by_task: Annotated[
+        dict[int, SearchArtifact],
+        search_artifact_reducer,
+    ]
     # Send() 扇出注入的瞬态键 — 不属于持久状态的一部分。
     _current_task: object
     _task_step: int
+    _search_artifact: SearchArtifact
 
 
 @dataclass(kw_only=True)
 class SummaryStateInput:
+    """Represent the public graph input."""
+
     research_topic: str = field(default=None)  # Report topic
 
 
 @dataclass(kw_only=True)
 class SummaryStateOutput:
+    """Represent the public graph output."""
+
+    run_id: str = field(default="")
+    thread_id: str = field(default="")
     running_summary: str = field(default=None)  # Backward-compatible文本
-    report_markdown: Optional[str] = field(default=None)
+    report_markdown: str | None = field(default=None)
     todo_items: List[TodoItem] = field(default_factory=list)

@@ -70,19 +70,24 @@ def mock_stream_client():
 
     agent = DeepResearchAgent.__new__(DeepResearchAgent)
     agent.config = config
-    agent.checkpointer = None
     agent.Planner = FixedPlanner()
     agent.summarizer = FixedSummarizer()
     agent.reporting = FixedReporter()
     agent._tool_tracker = ToolCallTracker(None)
     agent._last_search_notices = []
     agent.note_tool = None
-    agent.graph = agent._build_graph()
     app = create_app()
+
+    def agent_factory(*, config, checkpointer, repository):
+        agent.config = config
+        agent.checkpointer = checkpointer
+        agent.repository = repository
+        agent.graph = agent._build_graph()
+        return agent
 
     with (
         patch.object(Configuration, "from_env", return_value=config),
-        patch("src1.main.DeepResearchAgent", return_value=agent),
+        patch("src1.main.DeepResearchAgent", side_effect=agent_factory),
         TestClient(app) as client,
     ):
         yield client
@@ -120,6 +125,7 @@ def test_mock_full_research_event_chain(
     event_types = [event["types"] for event in events]
 
     required_order = [
+        "run_created",
         "todo_list",
         "task_status",
         "sources",
@@ -136,6 +142,8 @@ def test_mock_full_research_event_chain(
         start = position + 1
 
     assert positions == sorted(positions)
+    assert event_types[0] == "run_created"
+    assert response.headers["X-Run-ID"] == response.headers["X-Thread-ID"]
 
     status_events = [
         event for event in events if event["types"] == "task_status"
@@ -166,6 +174,56 @@ def test_mock_full_research_event_chain(
     assert event_types.count("done") == 1
     assert event_types[-1] == "done"
     assert not any(event["types"] == "error" for event in events)
+
+    run_id = response.headers["X-Run-ID"]
+    snapshot_response = mock_stream_client.get(
+        f"/research/runs/{run_id}",
+    )
+    assert snapshot_response.status_code == 200
+    snapshot = snapshot_response.json()
+    assert snapshot["run_id"] == run_id
+    assert snapshot["thread_id"] == run_id
+    assert snapshot["status"] == "completed"
+    assert snapshot["current_phase"] == "completed"
+    assert snapshot["report_available"] is True
+    assert snapshot["subtasks"][0]["status"] == "completed"
+    assert snapshot["sources"][0]["url"] == "https://fastapi.tiangolo.com/"
+    assert snapshot["sources"][0]["title"] == "FastAPI Documentation"
+    assert snapshot["sources"][0]["domain"] == "fastapi.tiangolo.com"
+    assert "search_artifacts_by_task" not in snapshot
+    assert "content" not in snapshot_response.text
+    assert "raw_context" not in snapshot_response.text
+
+    list_response = mock_stream_client.get("/research/runs?limit=100")
+    assert list_response.status_code == 200
+    assert any(
+        item["run_id"] == run_id
+        for item in list_response.json()["items"]
+    )
+
+    report_response = mock_stream_client.get(
+        f"/research/runs/{run_id}/report",
+    )
+    assert report_response.status_code == 200
+    assert report_response.json()["markdown"] == final_report["report"]
+
+    history_response = mock_stream_client.get(
+        f"/research/runs/{run_id}/history?limit=5",
+    )
+    assert history_response.status_code == 200
+    assert history_response.json()["items"]
+    assert "values" not in history_response.text
+    assert "raw_context" not in history_response.text
+
+    terminal_resume = mock_stream_client.post(
+        f"/research/runs/{run_id}/resume/stream",
+    )
+    assert terminal_resume.status_code == 409
+
+    missing = mock_stream_client.get(
+        "/research/runs/00000000-0000-0000-0000-000000000000",
+    )
+    assert missing.status_code == 404
 
 
 def test_stream_finishes_when_search_returns_empty(

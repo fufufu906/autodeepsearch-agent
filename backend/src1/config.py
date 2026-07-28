@@ -127,6 +127,11 @@ class Configuration(BaseModel):
         title="SQLite Checkpoint Path",
         description="SQLite database used by the LangGraph checkpointer",
     )
+    sqlite_repository_path: str = Field(
+        default="./data/research.sqlite3",
+        title="SQLite Repository Path",
+        description="SQLite database used by the research query projection",
+    )
 
     @field_validator("llm_provider", mode="before")
     @classmethod
@@ -140,13 +145,13 @@ class Configuration(BaseModel):
         """Normalize the checkpoint backend before validation."""
         return str(value).strip().lower()
 
-    @field_validator("sqlite_checkpoint_path")
+    @field_validator("sqlite_checkpoint_path", "sqlite_repository_path")
     @classmethod
-    def validate_sqlite_checkpoint_path(cls, value: str) -> str:
-        """Reject an empty SQLite checkpoint path."""
+    def validate_sqlite_path(cls, value: str) -> str:
+        """Reject an empty SQLite database path."""
         normalized = value.strip()
         if not normalized:
-            raise ValueError("SQLITE_CHECKPOINT_PATH cannot be empty")
+            raise ValueError("SQLite database path cannot be empty")
         return normalized
 
     @field_validator(
@@ -246,6 +251,13 @@ class Configuration(BaseModel):
     def resolved_sqlite_checkpoint_path(self) -> Path:
         """Resolve a checkpoint path relative to the backend directory."""
         path = Path(self.sqlite_checkpoint_path).expanduser()
+        if path.is_absolute():
+            return path.resolve()
+        return (BACKEND_DIR / path).resolve()
+
+    def resolved_sqlite_repository_path(self) -> Path:
+        """Resolve a business repository path relative to the backend."""
+        path = Path(self.sqlite_repository_path).expanduser()
         if path.is_absolute():
             return path.resolve()
         return (BACKEND_DIR / path).resolve()
