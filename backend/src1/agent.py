@@ -45,6 +45,7 @@ from src1.prompts import (
     task_summarizer_instructions,
     todo_planner_instructions,
 )
+from src1.security import redact_sensitive_text
 from src1.service.planner import PlanningService
 from src1.service.reporter import ReportingService
 from src1.service.search import dispatch_search, prepare_research_context
@@ -183,6 +184,7 @@ def _make_initial_state(
         "running_summary": "",
         "todo_items": [],
         "structured_report": None,
+        "report_degraded": False,
         "report_note_id": None,
         "report_note_path": None,
         "search_artifacts_by_task": {},
@@ -366,18 +368,27 @@ class DeepResearchAgent:
                 summary=task.summary,
             )
 
+    def _redact(self, value: object) -> str:
+        """Redact credentials before values enter events or graph state."""
+        return redact_sensitive_text(
+            value,
+            secrets=[self.config.llm_api_key],
+        )
+
     # ── note persistence (unchanged) ──────────────────────────────────────
     def _persist_final_report(
         self, state: SummaryState, report: str
     ) -> dict[str, Any] | None:
         if not self.note_tool or not report or not report.strip():
             return None
-        note_title = (
-            f"研究报告：{state.get('research_topic', '')}".strip() or "研究报告"
-        )
+        run_id = state.get("run_id", "")
+        note_title = f"Research report [{run_id}]"
         tags = ["deep_research", "report"]
         content = report.strip()
-        note_id = self._find_existing_report_note_id(state)
+        note_id = self._find_existing_report_note_id(
+            state,
+            note_title=note_title,
+        )
         response = ""
         if note_id:
             response = self.note_tool.run(
@@ -424,9 +435,23 @@ class DeepResearchAgent:
     # 利用一切线索，去追溯和拦截之前可能已经诞生过的研报 note_id。
     # 如果找到了，就意味着不需要创建新文件，直接进行覆盖更新（Update），
     # 从而完美避免了在用户磁盘中产生一堆重复的“套娃”垃圾报告文件。
-    def _find_existing_report_note_id(self, state: SummaryState) -> str | None:
+    def _find_existing_report_note_id(
+        self,
+        state: SummaryState,
+        *,
+        note_title: str,
+    ) -> str | None:
         if state.get("report_note_id"):
             return state["report_note_id"]
+        note_index = getattr(self.note_tool, "notes_index", {})
+        if isinstance(note_index, dict):
+            for note in note_index.get("notes", []):
+                if (
+                    isinstance(note, dict)
+                    and note.get("title") == note_title
+                    and note.get("id")
+                ):
+                    return str(note["id"])
         for event in reversed(self._tool_tracker.as_dicts()):
             if event.get("tool") != "note":
                 continue
@@ -616,6 +641,10 @@ class DeepResearchAgent:
         builder.add_node("summarize_task", self._summarize_task_node)  # type: ignore
         builder.add_node("prepare_report", self._prepare_report_node)  # type: ignore
         builder.add_node("reporter", self._reporter_node)  # type: ignore
+        builder.add_node(
+            "persist_report",
+            self._persist_report_node,
+        )  # type: ignore
 
         builder.add_edge(START, "mark_planning")
         builder.add_edge("mark_planning", "planner")
@@ -630,7 +659,8 @@ class DeepResearchAgent:
         )
         builder.add_edge("summarize_task", "prepare_report")
         builder.add_edge("prepare_report", "reporter")
-        builder.add_edge("reporter", END)
+        builder.add_edge("reporter", "persist_report")
+        builder.add_edge("persist_report", END)
 
         return builder.compile(
             checkpointer=self.checkpointer,
@@ -833,11 +863,12 @@ class DeepResearchAgent:
                 logger.error("Task %d search failed after retries: %s", task.id, exc)
                 search_result, notices, answer_text, backend = (
                     None,
-                    [f"搜索接口异常: {exc}"],
+                    [f"搜索接口异常: {self._redact(exc)}"],
                     "",
                     "unknown",
                 )
 
+            notices = [self._redact(notice) for notice in notices]
             task.notices = notices
             self._last_search_notices = notices
 
@@ -955,6 +986,8 @@ class DeepResearchAgent:
         except Exception as exc:
             logger.exception("Task %d unexpected error: %s", task.id, exc)
             task.status = "error"
+            safe_error = self._redact(exc)
+            task.notices.append(f"任务异常: {safe_error}")
             writer(
                 {
                     "sse": {
@@ -967,7 +1000,7 @@ class DeepResearchAgent:
                         "note_path": task.note_path,
                         "step": step,
                         "stream_token": stoken,
-                        "error_message": str(exc),
+                        "error_message": safe_error,
                     }
                 }
             )
@@ -1085,13 +1118,14 @@ class DeepResearchAgent:
                 task.id,
                 summary_error,
             )
+            safe_summary_error = self._redact(summary_error)
             task.summary = (
                 summary_text.strip()
                 if summary_text
-                else f"生成失败: {summary_error}"
+                else f"生成失败: {safe_summary_error}"
             )
             task.status = "error"
-            task.notices.append(f"摘要流异常: {summary_error}")
+            task.notices.append(f"摘要流异常: {safe_summary_error}")
             writer(
                 {
                     "sse": {
@@ -1099,7 +1133,7 @@ class DeepResearchAgent:
                         "task_id": task.id,
                         "content": (
                             "\n\n[AI 生成摘要时发生错误: "
-                            f"{summary_error}]"
+                            f"{safe_summary_error}]"
                         ),
                         "step": step,
                         "note_id": task.note_id,
@@ -1124,56 +1158,60 @@ class DeepResearchAgent:
             "stream_token": stoken,
         }
         if summary_error is not None:
-            status_event["error_message"] = str(summary_error)
+            status_event["error_message"] = self._redact(summary_error)
         writer({"sse": status_event})
         await self._upsert_task_projection(state, task)
         return {"todo_items": [task]}
 
     # ── node: reporter ────────────────────────────────────────────────────
     async def _reporter_node(self, state: SummaryState) -> dict[str, Any]:
+        """Generate report content without performing persistence side effects."""
         writer = get_stream_writer()
         s = cast(Any, _StateProxy(state))  # type: ignore
         report_degraded = False
 
         try:
-            try:
-                report = await asyncio.wait_for(
-                    asyncio.to_thread(self.reporting.generate_report, s),
-                    timeout=self.config.report_timeout,
-                )
-            except Exception as exc:
-                logger.exception("Final report generation failed: %s", exc)
-                report = self.reporting.build_fallback_report(s, exc)
-                report_degraded = True
-                writer(
-                    {
-                        "sse": {
-                            "types": "status",
-                            "message": "最终报告生成失败，已使用任务摘要生成降级报告",
-                        }
+            report = await asyncio.wait_for(
+                asyncio.to_thread(self.reporting.generate_report, s),
+                timeout=self.config.report_timeout,
+            )
+        except Exception as exc:
+            logger.exception("Final report generation failed: %s", exc)
+            safe_error = RuntimeError(self._redact(exc))
+            report = self.reporting.build_fallback_report(s, safe_error)
+            report_degraded = True
+            writer(
+                {
+                    "sse": {
+                        "types": "status",
+                        "message": "最终报告生成失败，已使用任务摘要生成降级报告",
                     }
-                )
+                }
+            )
 
-            final_step = len(state.get("todo_items", [])) + 1
+        return {
+            "structured_report": report,
+            "running_summary": report,
+            "report_degraded": report_degraded,
+        }
 
-            for ev in self._drain_tool_events(state, step=final_step):
-                writer({"sse": ev})
+    async def _persist_report_node(
+        self,
+        state: SummaryState,
+    ) -> dict[str, Any]:
+        """Idempotently project and publish a generated report."""
+        writer = get_stream_writer()
+        report = state.get("structured_report") or state.get("running_summary", "")
+        report_degraded = state.get("report_degraded", False)
+        final_step = len(state.get("todo_items", [])) + 1
+
+        try:
+            for event in self._drain_tool_events(state, step=final_step):
+                writer({"sse": event})
 
             note_event = self._persist_final_report(state, report)
             if note_event:
                 writer({"sse": note_event})
-
-            writer(
-                {
-                    "sse": {
-                        "types": "final_report",
-                        "report": report,
-                        "degraded": report_degraded,
-                        "note_id": state.get("report_note_id"),
-                        "note_path": state.get("report_note_path"),
-                    }
-                }
-            )
 
             repository = getattr(self, "repository", None)
             run_id = state.get("run_id")
@@ -1189,9 +1227,21 @@ class DeepResearchAgent:
                     current_phase="completed",
                 )
 
+            writer(
+                {
+                    "sse": {
+                        "types": "final_report",
+                        "report": report,
+                        "degraded": report_degraded,
+                        "note_id": state.get("report_note_id"),
+                        "note_path": state.get("report_note_path"),
+                    }
+                }
+            )
             return {
-                "structured_report": report,
                 "running_summary": report,
+                "report_note_id": state.get("report_note_id"),
+                "report_note_path": state.get("report_note_path"),
                 "run_status": "completed",
                 "current_phase": "completed",
             }

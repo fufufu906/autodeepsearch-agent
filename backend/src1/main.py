@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
-import re
 import sys
 from contextlib import asynccontextmanager
 from dataclasses import asdict
@@ -15,15 +15,20 @@ if __package__ in (None, ""):
     # 通过将 backend 添加到 sys.path，允许从 backend/src1 运行 `python .\main.py`。
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from fastapi import FastAPI, HTTPException, Query, Response
+from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from loguru import logger
 from pydantic import BaseModel, Field, ValidationError
 
 from src1.agent import DeepResearchAgent
 from src1.config import Configuration, SearchAPI
-from src1.persistence import open_checkpointer, open_repository
+from src1.persistence import (
+    PersistenceUnavailableError,
+    open_checkpointer,
+    open_repository,
+)
+from src1.security import redact_sensitive_text
 
 # 添加控制台日志处理程序
 logger.add(
@@ -182,12 +187,20 @@ async def _mark_stream_interrupted(
     run_id: str,
     error: Exception,
     config: Configuration,
+    agent: Any | None = None,
 ) -> None:
     """Mark a recoverable started run interrupted, otherwise failed."""
     run = await repository.get_run(run_id)
     if run is None or run.status in {"completed", "failed"}:
         return
-    target_status = "failed" if run.status == "created" else "interrupted"
+    recoverable = False
+    if agent is not None and hasattr(agent, "aget_run_state"):
+        try:
+            snapshot = await agent.aget_run_state(run.thread_id)
+            recoverable = bool(snapshot.created_at and snapshot.next)
+        except Exception:
+            recoverable = False
+    target_status = "interrupted" if recoverable else "failed"
     await repository.update_run_status(
         run_id=run_id,
         status=target_status,
@@ -201,14 +214,9 @@ def _safe_persistence_error(
     config: Configuration,
 ) -> str:
     """Redact likely credentials and bound persisted error text."""
-    message = str(error)
-    if config.llm_api_key:
-        message = message.replace(config.llm_api_key, "[REDACTED]")
-    message = re.sub(
-        r"(?i)(api[-_ ]?key|authorization|bearer)"
-        r"(\s*[:=]\s*|\s+)[^\s,;]+",
-        r"\1\2[REDACTED]",
-        message,
+    message = redact_sensitive_text(
+        error,
+        secrets=[config.llm_api_key],
     )
     return f"{type(error).__name__}: {message}"[:2_000]
 
@@ -270,6 +278,21 @@ def create_app()-> FastAPI:
             yield
 
     app = FastAPI(title="auto deepsearch", lifespan=lifespan)
+
+    @app.exception_handler(PersistenceUnavailableError)
+    async def persistence_unavailable_handler(
+        _request: Request,
+        exc: PersistenceUnavailableError,
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=503,
+            content={
+                "detail": "SQLite persistence unavailable",
+                "database": exc.database,
+                "operation": exc.operation,
+                "reason": exc.reason,
+            },
+        )
 
     app.add_middleware(
         CORSMiddleware,
@@ -349,6 +372,7 @@ def create_app()-> FastAPI:
 
         async def event_iterator() -> AsyncIterator[str]:
             done_sent = False
+            client_cancelled = False
             try:
                 async for event in agent.run_stream(
                     payload.topic,
@@ -358,6 +382,18 @@ def create_app()-> FastAPI:
                     if event.get("types") == "done":
                         done_sent = True
                     yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+            except asyncio.CancelledError as exc:
+                client_cancelled = True
+                await asyncio.shield(
+                    _mark_stream_interrupted(
+                        app.state.repository,
+                        run_id=run_id,
+                        error=exc,
+                        config=config,
+                        agent=agent,
+                    )
+                )
+                raise
             except Exception as exc:  # pragma: no cover - defensive guardrail
                 logger.exception("Streaming research failed")
                 await _mark_stream_interrupted(
@@ -365,11 +401,15 @@ def create_app()-> FastAPI:
                     run_id=run_id,
                     error=exc,
                     config=config,
+                    agent=agent,
                 )
-                error_payload = {"types": "error", "detail": str(exc)}
+                error_payload = {
+                    "types": "error",
+                    "detail": _safe_persistence_error(exc, config),
+                }
                 yield f"data: {json.dumps(error_payload, ensure_ascii=False)}\n\n"
             finally:
-                if not done_sent:
+                if not done_sent and not client_cancelled:
                     done_payload = {"types": "done"}
                     yield f"data: {json.dumps(done_payload, ensure_ascii=False)}\n\n"
 
@@ -507,6 +547,7 @@ def create_app()-> FastAPI:
 
         async def resume_event_iterator() -> AsyncIterator[str]:
             done_sent = False
+            client_cancelled = False
             try:
                 async for event in agent.resume_stream(
                     run_id=identifier,
@@ -515,6 +556,18 @@ def create_app()-> FastAPI:
                     if event.get("types") == "done":
                         done_sent = True
                     yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+            except asyncio.CancelledError as exc:
+                client_cancelled = True
+                await asyncio.shield(
+                    _mark_stream_interrupted(
+                        app.state.repository,
+                        run_id=identifier,
+                        error=exc,
+                        config=app.state.configuration,
+                        agent=agent,
+                    )
+                )
+                raise
             except Exception as exc:
                 logger.exception("Resumed research failed")
                 await _mark_stream_interrupted(
@@ -522,11 +575,18 @@ def create_app()-> FastAPI:
                     run_id=identifier,
                     error=exc,
                     config=app.state.configuration,
+                    agent=agent,
                 )
-                error_payload = {"types": "error", "detail": str(exc)}
+                error_payload = {
+                    "types": "error",
+                    "detail": _safe_persistence_error(
+                        exc,
+                        app.state.configuration,
+                    ),
+                }
                 yield f"data: {json.dumps(error_payload, ensure_ascii=False)}\n\n"
             finally:
-                if not done_sent:
+                if not done_sent and not client_cancelled:
                     done_payload = {"types": "done"}
                     yield f"data: {json.dumps(done_payload, ensure_ascii=False)}\n\n"
 

@@ -99,6 +99,7 @@ class SummaryState(TypedDict, total=False):
     running_summary: str
     todo_items: Annotated[list, task_reducer]
     structured_report: str | None
+    report_degraded: bool
     report_note_id: str | None
     report_note_path: str | None
     search_artifacts_by_task: Annotated[

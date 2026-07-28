@@ -11,12 +11,14 @@ from typing import Any
 
 import aiosqlite
 
+from src1.persistence.errors import PersistenceUnavailableError
 from src1.persistence.models import (
     ResearchReportRecord,
     ResearchRunRecord,
     ResearchSourceRecord,
     ResearchSubtaskRecord,
 )
+from src1.security import redact_sensitive_text
 
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 ALLOWED_RUN_TRANSITIONS: dict[str, set[str]] = {
@@ -358,14 +360,24 @@ async def open_repository(
 ) -> AsyncIterator[SQLiteResearchRepository]:
     """Open one repository connection for the FastAPI lifespan."""
     database_path = Path(path)
-    database_path.parent.mkdir(parents=True, exist_ok=True)
-    connection = await aiosqlite.connect(database_path)
-    connection.row_factory = aiosqlite.Row
-    await connection.execute("PRAGMA foreign_keys = ON")
-    await connection.execute("PRAGMA journal_mode = WAL")
-    await connection.execute("PRAGMA busy_timeout = 5000")
-    repository = SQLiteResearchRepository(connection)
-    await repository.initialize()
+    connection = None
+    try:
+        database_path.parent.mkdir(parents=True, exist_ok=True)
+        connection = await aiosqlite.connect(database_path)
+        connection.row_factory = aiosqlite.Row
+        await connection.execute("PRAGMA foreign_keys = ON")
+        await connection.execute("PRAGMA journal_mode = WAL")
+        await connection.execute("PRAGMA busy_timeout = 5000")
+        repository = SQLiteResearchRepository(connection)
+        await repository.initialize()
+    except (OSError, aiosqlite.Error) as exc:
+        if connection is not None:
+            await connection.close()
+        raise PersistenceUnavailableError(
+            database=str(database_path),
+            operation="open research database",
+            reason=redact_sensitive_text(exc),
+        ) from exc
     try:
         yield repository
     finally:

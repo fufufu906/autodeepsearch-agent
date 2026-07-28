@@ -78,6 +78,9 @@ dev = [
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+markers = [
+    "persistence_acceptance: SQLite persistence acceptance tests",
+]
 
 [tool.coverage.run]
 branch = true
