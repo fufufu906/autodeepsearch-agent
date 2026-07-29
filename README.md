@@ -208,7 +208,11 @@ cd ..
 ```powershell
 cd backend
 uv sync --all-groups
-uv run uvicorn src1.main:app --host 127.0.0.1 --port 8000 --reload
+uv run uvicorn src1.main:app `
+  --loop src1.asyncio_compat:create_selector_event_loop `
+  --host 127.0.0.1 `
+  --port 8000 `
+  --reload
 ```
 
 前端：

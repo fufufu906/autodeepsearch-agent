@@ -13,7 +13,7 @@ ENV_FILE = BACKEND_DIR / ".env"
 load_dotenv(ENV_FILE, override=False)
 
 LLMProvider = Literal["ollama", "lmstudio", "custom"]
-CheckpointBackend = Literal["sqlite"]
+CheckpointBackend = Literal["sqlite", "postgres"]
 
 
 class SearchAPI(Enum):
@@ -132,6 +132,11 @@ class Configuration(BaseModel):
         title="SQLite Repository Path",
         description="SQLite database used by the research query projection",
     )
+    database_url: str | None = Field(
+        default=None,
+        title="PostgreSQL Database URL",
+        description="PostgreSQL connection URL used by the LangGraph checkpointer",
+    )
 
     @field_validator("llm_provider", mode="before")
     @classmethod
@@ -158,6 +163,7 @@ class Configuration(BaseModel):
         "llm_api_key",
         "llm_base_url",
         "llm_model_id",
+        "database_url",
         mode="before",
     )
     @classmethod
@@ -198,6 +204,11 @@ class Configuration(BaseModel):
             errors.append(
                 "当前项目仅注册了 NoteTool，USE_TOOL_CALLING=true 时必须同时设置 "
                 "ENABLE_NOTES=true"
+            )
+
+        if self.checkpoint_backend == "postgres" and not self.database_url:
+            errors.append(
+                "CHECKPOINT_BACKEND=postgres 时必须配置 DATABASE_URL"
             )
 
         if errors:

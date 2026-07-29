@@ -2,7 +2,7 @@
 
 
 class PersistenceUnavailableError(RuntimeError):
-    """Report a SQLite resource that cannot be opened or initialized."""
+    """Report a persistence resource that cannot be opened or initialized."""
 
     def __init__(
         self,
@@ -16,6 +16,6 @@ class PersistenceUnavailableError(RuntimeError):
         self.operation = operation
         self.reason = reason
         super().__init__(
-            "SQLite persistence unavailable: "
+            "Persistence unavailable: "
             f"database={database}, operation={operation}, reason={reason}"
         )

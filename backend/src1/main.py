@@ -267,9 +267,8 @@ def create_app()-> FastAPI:
             application.state.repository = repository
             log_startup_configuration(config)
             logger.info(
-                "LangGraph checkpointer ready: backend={} path={}",
+                "LangGraph checkpointer ready: backend={}",
                 config.checkpoint_backend,
-                config.resolved_sqlite_checkpoint_path(),
             )
             logger.info(
                 "Research repository ready: path={}",
@@ -287,7 +286,7 @@ def create_app()-> FastAPI:
         return JSONResponse(
             status_code=503,
             content={
-                "detail": "SQLite persistence unavailable",
+                "detail": "Persistence unavailable",
                 "database": exc.database,
                 "operation": exc.operation,
                 "reason": exc.reason,

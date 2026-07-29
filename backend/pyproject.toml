@@ -24,6 +24,8 @@ dependencies = [
     "pyyaml>=6.0.0",
     "langgraph-checkpoint-sqlite>=3.1.0",
     "aiosqlite>=0.22.1",
+    "langgraph-checkpoint-postgres>=3.1.0",
+    "psycopg[binary,pool]>=3.3.4",
 ]
 
 [project.optional-dependencies]
@@ -80,6 +82,7 @@ testpaths = ["tests"]
 pythonpath = ["."]
 markers = [
     "persistence_acceptance: SQLite persistence acceptance tests",
+    "postgres_acceptance: PostgreSQL Checkpointer acceptance tests",
 ]
 
 [tool.coverage.run]

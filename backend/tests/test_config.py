@@ -57,11 +57,33 @@ class ConfigurationTests(unittest.TestCase):
             llm_api_key="",
             llm_base_url=" ",
             llm_model_id="",
+            database_url=" ",
         )
 
         self.assertIsNone(config.llm_api_key)
         self.assertIsNone(config.llm_base_url)
         self.assertIsNone(config.llm_model_id)
+        self.assertIsNone(config.database_url)
+
+    def test_postgres_checkpoint_backend_requires_database_url(self) -> None:
+        with self.assertRaises(ValidationError) as context:
+            Configuration(
+                checkpoint_backend="postgres",
+                database_url=None,
+            )
+
+        self.assertIn("DATABASE_URL", _format_config_error(context.exception))
+
+    def test_postgres_checkpoint_backend_accepts_database_url(self) -> None:
+        config = Configuration(
+            checkpoint_backend="POSTGRES",
+            database_url=(
+                "postgresql://autodeepsearch:test@127.0.0.1:5432/"
+                "autodeepsearch"
+            ),
+        )
+
+        self.assertEqual(config.checkpoint_backend, "postgres")
 
     def test_safe_error_message_does_not_include_api_key(self) -> None:
         secret = "super-secret-api-key"

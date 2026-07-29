@@ -170,6 +170,8 @@ try {
             "--no-sync",
             "uvicorn",
             "src1.main:app",
+            "--loop",
+            "src1.asyncio_compat:create_selector_event_loop",
             "--host",
             "127.0.0.1",
             "--port",
