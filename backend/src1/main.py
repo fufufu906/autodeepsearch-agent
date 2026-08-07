@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import json
 import sys
 from contextlib import asynccontextmanager
 from dataclasses import asdict
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, AsyncIterator, Dict, Literal
 from uuid import UUID, uuid4
@@ -23,11 +26,12 @@ from pydantic import BaseModel, Field, ValidationError
 
 from src1.agent import DeepResearchAgent
 from src1.config import Configuration, SearchAPI
+from src1.db import open_repository
 from src1.persistence import (
     PersistenceUnavailableError,
     open_checkpointer,
-    open_repository,
 )
+from src1.persistence.reconciliation import ProjectionReconciler
 from src1.security import redact_sensitive_text
 
 # 添加控制台日志处理程序
@@ -47,6 +51,7 @@ logger.add(
     colorize=True,
 )
 
+
 class ResearchRequest(BaseModel):
     """“触发研究运行的有效载荷。”."""
 
@@ -55,6 +60,7 @@ class ResearchRequest(BaseModel):
         default=None,
         description="覆盖通过环境变量配置的默认搜索后端",
     )
+
 
 class ResearchResponse(BaseModel):
     """“包含生成的报告和结构化任务的HTTP响应。”."""
@@ -100,7 +106,9 @@ class RunListResponse(BaseModel):
     items: list[RunListItem]
     total: int
     limit: int
-    offset: int
+    offset: int | None = None
+    next_cursor: str | None = None
+    has_more: bool = False
 
 
 class RunDetailResponse(RunListItem):
@@ -119,6 +127,20 @@ class ReportResponse(BaseModel):
     degraded: bool
     created_at: str
     updated_at: str
+
+
+class SubtaskListResponse(BaseModel):
+    """Subtasks persisted for one research run."""
+
+    run_id: str
+    items: list[dict[str, Any]]
+
+
+class SourceListResponse(BaseModel):
+    """Source metadata persisted for one research run."""
+
+    run_id: str
+    items: list[dict[str, Any]]
 
 
 class CheckpointHistoryItem(BaseModel):
@@ -152,6 +174,52 @@ def _serialize_todo_item(item: Any) -> dict[str, Any]:
         "note_id": item.note_id,
         "note_path": item.note_path,
     }
+
+
+def _encode_run_cursor(
+    *,
+    updated_at: str,
+    run_id: str,
+    status: str | None,
+) -> str:
+    """Encode an opaque, filter-bound keyset pagination cursor."""
+    payload = json.dumps(
+        {
+            "v": 1,
+            "updated_at": updated_at,
+            "run_id": run_id,
+            "status": status,
+        },
+        separators=(",", ":"),
+    ).encode()
+    return base64.urlsafe_b64encode(payload).decode().rstrip("=")
+
+
+def _decode_run_cursor(
+    cursor: str,
+    *,
+    status: str | None,
+) -> tuple[datetime, str]:
+    """Decode and validate a keyset cursor for the current filter."""
+    try:
+        padding = "=" * (-len(cursor) % 4)
+        payload = json.loads(base64.urlsafe_b64decode(cursor + padding).decode())
+        if payload.get("v") != 1 or payload.get("status") != status:
+            raise ValueError("cursor filter mismatch")
+        updated_at = datetime.fromisoformat(payload["updated_at"])
+        run_id = str(UUID(payload["run_id"]))
+    except (
+        binascii.Error,
+        KeyError,
+        TypeError,
+        ValueError,
+        UnicodeDecodeError,
+        json.JSONDecodeError,
+    ) as exc:
+        raise ValueError("Invalid research run cursor") from exc
+    if updated_at.tzinfo is None:
+        updated_at = updated_at.replace(tzinfo=timezone.utc)
+    return updated_at, run_id
 
 
 def _format_config_error(exc: ValidationError) -> str:
@@ -221,7 +289,7 @@ def _safe_persistence_error(
     return f"{type(error).__name__}: {message}"[:2_000]
 
 
-def create_app()-> FastAPI:
+def create_app() -> FastAPI:
     """Create and configure the FastAPI application."""
 
     def log_startup_configuration(config: Configuration) -> None:
@@ -258,25 +326,108 @@ def create_app()-> FastAPI:
 
         async with (
             open_checkpointer(config) as checkpointer,
-            open_repository(
-                config.resolved_sqlite_repository_path()
-            ) as repository,
+            open_repository(config) as repository,
         ):
             application.state.configuration = config
             application.state.checkpointer = checkpointer
             application.state.repository = repository
+            application.state.active_run_ids = set()
+            application.state.resume_claims = set()
+            application.state.resume_claim_lock = asyncio.Lock()
             log_startup_configuration(config)
             logger.info(
                 "LangGraph checkpointer ready: backend={}",
                 config.checkpoint_backend,
             )
             logger.info(
-                "Research repository ready: path={}",
-                config.resolved_sqlite_repository_path(),
+                "Research repository ready: backend={}",
+                ("configured" if config.business_database_url else "sqlite"),
             )
+            await reconcile_startup_runs(application)
             yield
 
     app = FastAPI(title="auto deepsearch", lifespan=lifespan)
+
+    def build_agent(config: Configuration | None = None) -> DeepResearchAgent:
+        """Create an Agent bound to the lifespan-owned persistence handles."""
+        return DeepResearchAgent(
+            config=config or app.state.configuration,
+            checkpointer=app.state.checkpointer,
+            repository=app.state.repository,
+        )
+
+    async def reconcile_one(
+        run_id: str,
+        *,
+        state_reader: Any | None = None,
+        mark_recoverable_interrupted: bool = False,
+    ) -> bool:
+        """Reconcile one run through a supplied or short-lived state reader."""
+        reconciler = ProjectionReconciler(
+            state_reader=state_reader or build_agent(),
+            repository=app.state.repository,
+        )
+        return await reconciler.reconcile_run(
+            run_id,
+            mark_recoverable_interrupted=mark_recoverable_interrupted,
+        )
+
+    async def reconcile_startup_runs(application: FastAPI) -> None:
+        """Reconcile bounded nonterminal runs left by earlier processes."""
+        candidates = await application.state.repository.list_runs_by_statuses(
+            statuses={
+                "planning",
+                "researching",
+                "reporting",
+                "interrupted",
+            },
+            limit=500,
+        )
+        if not candidates:
+            return
+        state_reader = build_agent()
+        reconciler = ProjectionReconciler(
+            state_reader=state_reader,
+            repository=application.state.repository,
+        )
+        for run in candidates:
+            try:
+                await reconciler.reconcile_run(
+                    run.run_id,
+                    mark_recoverable_interrupted=True,
+                )
+            except Exception:
+                logger.exception(
+                    "Startup reconciliation failed for run {}",
+                    run.run_id,
+                )
+
+    async def reconcile_before_query(
+        run_id: str,
+        *,
+        required_projection: str = "detail",
+    ) -> None:
+        """Repair recoverable projections before serving detailed history."""
+        if run_id in app.state.active_run_ids:
+            return
+        run = await app.state.repository.get_run(run_id)
+        if run is None or run.status == "failed":
+            return
+        should_reconcile = run.status in {
+            "planning",
+            "researching",
+            "reporting",
+            "interrupted",
+        }
+        if run.status == "completed":
+            if required_projection == "subtasks":
+                should_reconcile = not await app.state.repository.get_subtasks(run_id)
+            elif required_projection == "sources":
+                should_reconcile = not await app.state.repository.get_sources(run_id)
+            else:
+                should_reconcile = await app.state.repository.get_report(run_id) is None
+        if should_reconcile:
+            await reconcile_one(run_id)
 
     @app.exception_handler(PersistenceUnavailableError)
     async def persistence_unavailable_handler(
@@ -312,6 +463,7 @@ def create_app()-> FastAPI:
     ) -> ResearchResponse:
         run_id = str(uuid4())
         thread_id = run_id
+        run_created = False
         try:
             config = _build_config(app.state.configuration, payload)
             await app.state.repository.create_run(
@@ -319,11 +471,9 @@ def create_app()-> FastAPI:
                 thread_id=thread_id,
                 topic=payload.topic,
             )
-            agent = DeepResearchAgent(
-                config=config,
-                checkpointer=app.state.checkpointer,
-                repository=app.state.repository,
-            )
+            run_created = True
+            app.state.active_run_ids.add(run_id)
+            agent = build_agent(config)
             result = await agent.arun(
                 payload.topic,
                 run_id=run_id,
@@ -332,13 +482,16 @@ def create_app()-> FastAPI:
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
         except Exception as e:
-            await app.state.repository.update_run_status(
-                run_id=run_id,
-                status="failed",
-                current_phase="created",
-                error=_safe_persistence_error(e, app.state.configuration),
-            )
+            if run_created:
+                await app.state.repository.update_run_status(
+                    run_id=run_id,
+                    status="failed",
+                    current_phase="created",
+                    error=_safe_persistence_error(e, app.state.configuration),
+                )
             raise HTTPException(status_code=500, detail=str(e))
+        finally:
+            app.state.active_run_ids.discard(run_id)
 
         todo_payload = [_serialize_todo_item(item) for item in result.todo_items]
         response.headers["X-Run-ID"] = run_id
@@ -361,17 +514,14 @@ def create_app()-> FastAPI:
                 thread_id=thread_id,
                 topic=payload.topic,
             )
-            agent = DeepResearchAgent(
-                config=config,
-                checkpointer=app.state.checkpointer,
-                repository=app.state.repository,
-            )
+            agent = build_agent(config)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         async def event_iterator() -> AsyncIterator[str]:
             done_sent = False
             client_cancelled = False
+            app.state.active_run_ids.add(run_id)
             try:
                 async for event in agent.run_stream(
                     payload.topic,
@@ -408,6 +558,7 @@ def create_app()-> FastAPI:
                 }
                 yield f"data: {json.dumps(error_payload, ensure_ascii=False)}\n\n"
             finally:
+                app.state.active_run_ids.discard(run_id)
                 if not done_sent and not client_cancelled:
                     done_payload = {"types": "done"}
                     yield f"data: {json.dumps(done_payload, ensure_ascii=False)}\n\n"
@@ -426,20 +577,59 @@ def create_app()-> FastAPI:
     @app.get("/research/runs", response_model=RunListResponse)
     async def list_research_runs(
         limit: int = Query(default=20, ge=1, le=100),
-        offset: int = Query(default=0, ge=0),
+        cursor: str | None = Query(default=None),
+        offset: int | None = Query(default=None, ge=0),
         status: RunStatusValue | None = None,
     ) -> RunListResponse:
-        records = await app.state.repository.list_runs(
-            limit=limit,
-            offset=offset,
-            status=status,
-        )
+        if cursor is not None and offset is not None:
+            raise HTTPException(
+                status_code=400,
+                detail="cursor and offset cannot be combined",
+            )
+        if offset is not None:
+            records = await app.state.repository.list_runs(
+                limit=limit,
+                offset=offset,
+                status=status,
+            )
+            has_more = offset + len(records) < await app.state.repository.count_runs(
+                status=status
+            )
+        else:
+            cursor_updated_at = None
+            cursor_run_id = None
+            if cursor is not None:
+                try:
+                    cursor_updated_at, cursor_run_id = _decode_run_cursor(
+                        cursor,
+                        status=status,
+                    )
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail=str(exc)) from exc
+            records = await app.state.repository.list_runs_after(
+                limit=limit,
+                status=status,
+                cursor_updated_at=cursor_updated_at,
+                cursor_run_id=cursor_run_id,
+            )
+            has_more = len(records) > limit
+            records = records[:limit]
         total = await app.state.repository.count_runs(status=status)
+        next_cursor = None
+        if has_more and records and offset is None:
+            last = records[-1]
+            next_cursor = _encode_run_cursor(
+                updated_at=last.updated_at,
+                run_id=last.run_id,
+                status=status,
+            )
         return RunListResponse(
             items=[RunListItem(**asdict(record)) for record in records],
             total=total,
             limit=limit,
             offset=offset,
+            next_cursor=next_cursor,
+            has_more=has_more,
         )
 
     @app.get(
@@ -448,6 +638,7 @@ def create_app()-> FastAPI:
     )
     async def get_research_run(run_id: UUID) -> RunDetailResponse:
         identifier = str(run_id)
+        await reconcile_before_query(identifier)
         record = await app.state.repository.get_run(identifier)
         if record is None:
             raise HTTPException(
@@ -470,6 +661,7 @@ def create_app()-> FastAPI:
     )
     async def get_research_report(run_id: UUID) -> ReportResponse:
         identifier = str(run_id)
+        await reconcile_before_query(identifier, required_projection="report")
         if await app.state.repository.get_run(identifier) is None:
             raise HTTPException(status_code=404, detail="Research run not found")
         report = await app.state.repository.get_report(identifier)
@@ -479,6 +671,36 @@ def create_app()-> FastAPI:
                 detail="Research report not available",
             )
         return ReportResponse(**asdict(report))
+
+    @app.get(
+        "/research/runs/{run_id}/subtasks",
+        response_model=SubtaskListResponse,
+    )
+    async def get_research_subtasks(run_id: UUID) -> SubtaskListResponse:
+        identifier = str(run_id)
+        await reconcile_before_query(identifier, required_projection="subtasks")
+        if await app.state.repository.get_run(identifier) is None:
+            raise HTTPException(status_code=404, detail="Research run not found")
+        records = await app.state.repository.get_subtasks(identifier)
+        return SubtaskListResponse(
+            run_id=identifier,
+            items=[asdict(record) for record in records],
+        )
+
+    @app.get(
+        "/research/runs/{run_id}/sources",
+        response_model=SourceListResponse,
+    )
+    async def get_research_sources(run_id: UUID) -> SourceListResponse:
+        identifier = str(run_id)
+        await reconcile_before_query(identifier, required_projection="sources")
+        if await app.state.repository.get_run(identifier) is None:
+            raise HTTPException(status_code=404, detail="Research run not found")
+        records = await app.state.repository.get_sources(identifier)
+        return SourceListResponse(
+            run_id=identifier,
+            items=[asdict(record) for record in records],
+        )
 
     @app.get(
         "/research/runs/{run_id}/history",
@@ -492,11 +714,7 @@ def create_app()-> FastAPI:
         run = await app.state.repository.get_run(identifier)
         if run is None:
             raise HTTPException(status_code=404, detail="Research run not found")
-        agent = DeepResearchAgent(
-            config=app.state.configuration,
-            checkpointer=app.state.checkpointer,
-            repository=app.state.repository,
-        )
+        agent = build_agent()
         snapshots = await agent.aget_run_history(run.thread_id, limit=limit)
         items: list[CheckpointHistoryItem] = []
         for snapshot in snapshots:
@@ -523,17 +741,19 @@ def create_app()-> FastAPI:
         run = await app.state.repository.get_run(identifier)
         if run is None:
             raise HTTPException(status_code=404, detail="Research run not found")
-        agent = DeepResearchAgent(
-            config=app.state.configuration,
-            checkpointer=app.state.checkpointer,
-            repository=app.state.repository,
-        )
+        agent = build_agent()
+        await reconcile_one(identifier, state_reader=agent)
+        run = await app.state.repository.get_run(identifier)
+        if run is None:
+            raise HTTPException(status_code=404, detail="Research run not found")
+        if run.status in {"completed", "failed"}:
+            raise HTTPException(
+                status_code=409,
+                detail="Research run is already terminal",
+            )
         snapshot = await agent.aget_run_state(run.thread_id)
         values = snapshot.values or {}
-        if (
-            not snapshot.created_at
-            or values.get("run_id") != identifier
-        ):
+        if not snapshot.created_at or values.get("run_id") != identifier:
             raise HTTPException(
                 status_code=404,
                 detail="Research run not found",
@@ -544,9 +764,21 @@ def create_app()-> FastAPI:
                 detail="Research run is already terminal",
             )
 
+        async with app.state.resume_claim_lock:
+            if (
+                identifier in app.state.resume_claims
+                or identifier in app.state.active_run_ids
+            ):
+                raise HTTPException(
+                    status_code=409,
+                    detail="Research run is already being resumed",
+                )
+            app.state.resume_claims.add(identifier)
+
         async def resume_event_iterator() -> AsyncIterator[str]:
             done_sent = False
             client_cancelled = False
+            app.state.active_run_ids.add(identifier)
             try:
                 async for event in agent.resume_stream(
                     run_id=identifier,
@@ -585,6 +817,9 @@ def create_app()-> FastAPI:
                 }
                 yield f"data: {json.dumps(error_payload, ensure_ascii=False)}\n\n"
             finally:
+                app.state.active_run_ids.discard(identifier)
+                async with app.state.resume_claim_lock:
+                    app.state.resume_claims.discard(identifier)
                 if not done_sent and not client_cancelled:
                     done_payload = {"types": "done"}
                     yield f"data: {json.dumps(done_payload, ensure_ascii=False)}\n\n"
@@ -601,6 +836,8 @@ def create_app()-> FastAPI:
         )
 
     return app
+
+
 app = create_app()
 
 
@@ -608,9 +845,5 @@ if __name__ == "__main__":
     import uvicorn
 
     uvicorn.run(
-        "src1.main:app",
-        host="0.0.0.0",
-        port=8000,
-        reload=False,
-        log_level="info"
+        "src1.main:app", host="0.0.0.0", port=8000, reload=False, log_level="info"
     )

@@ -38,8 +38,8 @@ with warnings.catch_warnings():
     from hello_agents.tools import NoteTool
 
 from src1.config import Configuration
+from src1.db.repositories import ResearchRepository
 from src1.models import SearchArtifact, SummaryState, SummaryStateOutput, TodoItem
-from src1.persistence import SQLiteResearchRepository
 from src1.prompts import (
     report_writer_instructions,
     task_summarizer_instructions,
@@ -199,7 +199,7 @@ class DeepResearchAgent:
         self,
         config: Configuration | None = None,
         checkpointer: BaseCheckpointSaver | None = None,
-        repository: SQLiteResearchRepository | None = None,
+        repository: ResearchRepository | None = None,
     ) -> None:
         """Initialize services and compile the graph with an optional saver."""
         self.config = config or Configuration.from_env()

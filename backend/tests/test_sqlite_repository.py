@@ -5,6 +5,8 @@ import sqlite3
 import pytest
 
 from src1.config import BACKEND_DIR, Configuration
+from src1.db import SQLAlchemyResearchRepository
+from src1.db.base import Base
 from src1.persistence import open_repository
 
 
@@ -24,8 +26,8 @@ async def test_repository_creates_exact_minimal_business_tables(
 ) -> None:
     database_path = tmp_path / "research.sqlite3"
 
-    async with open_repository(database_path):
-        pass
+    async with open_repository(database_path) as repository:
+        assert isinstance(repository, SQLAlchemyResearchRepository)
 
     with sqlite3.connect(database_path) as connection:
         tables = {
@@ -45,6 +47,7 @@ async def test_repository_creates_exact_minimal_business_tables(
         "research_sources",
         "research_reports",
     }
+    assert set(Base.metadata.tables) == tables
 
 
 @pytest.mark.asyncio

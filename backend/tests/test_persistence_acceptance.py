@@ -113,6 +113,7 @@ def make_config(tmp_path: Path, **overrides) -> Configuration:
         "use_tool_calling": False,
         "sqlite_checkpoint_path": str(tmp_path / "checkpoints.sqlite3"),
         "sqlite_repository_path": str(tmp_path / "research.sqlite3"),
+        "auto_create_business_schema": True,
         "task_summary_timeout": 10,
         "report_timeout": 10,
     }

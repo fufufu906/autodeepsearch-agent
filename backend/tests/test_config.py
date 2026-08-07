@@ -58,12 +58,14 @@ class ConfigurationTests(unittest.TestCase):
             llm_base_url=" ",
             llm_model_id="",
             database_url=" ",
+            business_database_url=" ",
         )
 
         self.assertIsNone(config.llm_api_key)
         self.assertIsNone(config.llm_base_url)
         self.assertIsNone(config.llm_model_id)
         self.assertIsNone(config.database_url)
+        self.assertIsNone(config.business_database_url)
 
     def test_postgres_checkpoint_backend_requires_database_url(self) -> None:
         with self.assertRaises(ValidationError) as context:

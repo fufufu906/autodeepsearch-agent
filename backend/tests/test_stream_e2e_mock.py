@@ -58,7 +58,7 @@ def parse_sse(text: str) -> list[dict]:
 
 
 @pytest.fixture
-def mock_stream_client():
+def mock_stream_client(tmp_path):
     config = Configuration(
         llm_provider="ollama",
         local_llm="mock-model",
@@ -66,6 +66,9 @@ def mock_stream_client():
         use_tool_calling=False,
         task_summary_timeout=10,
         report_timeout=10,
+        sqlite_checkpoint_path=str(tmp_path / "checkpoints.sqlite3"),
+        sqlite_repository_path=str(tmp_path / "research.sqlite3"),
+        auto_create_business_schema=True,
     )
 
     agent = DeepResearchAgent.__new__(DeepResearchAgent)
@@ -97,7 +100,6 @@ def test_mock_full_research_event_chain(
     monkeypatch,
     mock_stream_client,
 ) -> None:
-
     def fixed_search(_query, _config, _loop_count):
         return (
             {
@@ -145,9 +147,7 @@ def test_mock_full_research_event_chain(
     assert event_types[0] == "run_created"
     assert response.headers["X-Run-ID"] == response.headers["X-Thread-ID"]
 
-    status_events = [
-        event for event in events if event["types"] == "task_status"
-    ]
+    status_events = [event for event in events if event["types"] == "task_status"]
     assert [event["status"] for event in status_events] == [
         "in_progress",
         "completed",
@@ -158,15 +158,11 @@ def test_mock_full_research_event_chain(
     assert "https://fastapi.tiangolo.com/" in source_event["latest_sources"]
 
     chunks = [
-        event["content"]
-        for event in events
-        if event["types"] == "task_summary_chunk"
+        event["content"] for event in events if event["types"] == "task_summary_chunk"
     ]
     assert "".join(chunks) == "固定任务摘要"
 
-    final_report = next(
-        event for event in events if event["types"] == "final_report"
-    )
+    final_report = next(event for event in events if event["types"] == "final_report")
     assert final_report["degraded"] is False
     assert "Mock 全链路执行成功" in final_report["report"]
 
@@ -196,10 +192,7 @@ def test_mock_full_research_event_chain(
 
     list_response = mock_stream_client.get("/research/runs?limit=100")
     assert list_response.status_code == 200
-    assert any(
-        item["run_id"] == run_id
-        for item in list_response.json()["items"]
-    )
+    assert any(item["run_id"] == run_id for item in list_response.json()["items"])
 
     report_response = mock_stream_client.get(
         f"/research/runs/{run_id}/report",
@@ -253,17 +246,14 @@ def test_stream_finishes_when_search_returns_empty(
 
     events = parse_sse(response.text)
     event_types = [event["types"] for event in events]
-    task_status_events = [
-        event for event in events if event["types"] == "task_status"
-    ]
+    task_status_events = [event for event in events if event["types"] == "task_status"]
 
     assert [event["status"] for event in task_status_events] == [
         "in_progress",
         "skipped",
     ]
     assert any(
-        event["types"] == "status"
-        and event.get("message") == "没有搜索结果"
+        event["types"] == "status" and event.get("message") == "没有搜索结果"
         for event in events
     )
     assert "sources" not in event_types

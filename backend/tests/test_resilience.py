@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -218,9 +220,19 @@ class ResilienceTests(unittest.TestCase):
                 yield {"types": "status", "message": topic}
                 raise RuntimeError("boom")
 
-        app = create_app()
-        with patch("src1.main.DeepResearchAgent", FailingResearchAgent):
-            with TestClient(app) as client:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = Configuration(
+                sqlite_checkpoint_path=str(root / "checkpoints.sqlite3"),
+                sqlite_repository_path=str(root / "research.sqlite3"),
+                auto_create_business_schema=True,
+            )
+            app = create_app()
+            with (
+                patch.object(Configuration, "from_env", return_value=config),
+                patch("src1.main.DeepResearchAgent", FailingResearchAgent),
+                TestClient(app) as client,
+            ):
                 response = client.post(
                     "/research/stream",
                     content=json.dumps({"topic": "test"}),
@@ -263,9 +275,19 @@ class ResilienceTests(unittest.TestCase):
                     todo_items=[_task()],
                 )
 
-        app = create_app()
-        with patch("src1.main.DeepResearchAgent", AsyncResearchAgent):
-            with TestClient(app) as client:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = Configuration(
+                sqlite_checkpoint_path=str(root / "checkpoints.sqlite3"),
+                sqlite_repository_path=str(root / "research.sqlite3"),
+                auto_create_business_schema=True,
+            )
+            app = create_app()
+            with (
+                patch.object(Configuration, "from_env", return_value=config),
+                patch("src1.main.DeepResearchAgent", AsyncResearchAgent),
+                TestClient(app) as client,
+            ):
                 response = client.post(
                     "/research",
                     json={"topic": "async endpoint", "search_api": "tavily"},

@@ -137,6 +137,16 @@ class Configuration(BaseModel):
         title="PostgreSQL Database URL",
         description="PostgreSQL connection URL used by the LangGraph checkpointer",
     )
+    business_database_url: str | None = Field(
+        default=None,
+        title="Business Database URL",
+        description="SQLAlchemy async URL for the research business projection",
+    )
+    auto_create_business_schema: bool = Field(
+        default=False,
+        title="Auto-create Business Schema",
+        description="Development/test-only SQLAlchemy schema bootstrap",
+    )
 
     @field_validator("llm_provider", mode="before")
     @classmethod
@@ -164,6 +174,7 @@ class Configuration(BaseModel):
         "llm_base_url",
         "llm_model_id",
         "database_url",
+        "business_database_url",
         mode="before",
     )
     @classmethod

@@ -1,0 +1,30 @@
+version: 1
+repeats: 3
+scenarios:
+  - id: sqlite_search_kill
+    backend: sqlite
+    fault_phase: search
+    expected_duplicate_phase: search
+  - id: sqlite_summary_kill
+    backend: sqlite
+    fault_phase: summary
+    expected_duplicate_phase: summary
+  - id: sqlite_reporter_kill
+    backend: sqlite
+    fault_phase: reporter
+    expected_duplicate_phase: reporter
+  - id: postgres_disconnect
+    backend: postgres
+    fault_phase: persistence
+    opt_in_environment: RUN_POSTGRES_DISCONNECT_TEST
+  - id: concurrent_distinct_runs
+    backend: sqlite
+    fault_phase: null
+  - id: concurrent_same_run_resume
+    backend: sqlite
+    fault_phase: resume
+  - id: previous_release_checkpoint
+    backend: sqlite
+    source_git_commit: bbdcd5f
+  - id: alembic_fresh_database
+    backend: [sqlite, postgres]

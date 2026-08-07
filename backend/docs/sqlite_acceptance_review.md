@@ -83,3 +83,13 @@ git diff --check
 - SQLite files should not be shared over a network filesystem.
 
 No failed mandatory acceptance item remains at this review.
+
+## Day 10 process-kill revalidation
+
+On 2026-08-07, search, summary, and Reporter process-kill scenarios were each
+executed three times in independent SQLite workspaces, followed by one real
+Uvicorn summary-phase kill. All ten runs recovered, with zero duplicate
+subtasks and zero post-reconciliation inconsistencies. Mean controller recovery
+time was 1.863 seconds and report-query P95 was 2.267 ms. See
+`fault_injection_report.md` and the raw Day 10 metrics for the phase-by-phase
+call counts.

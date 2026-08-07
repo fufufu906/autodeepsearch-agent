@@ -1,0 +1,237 @@
+{
+  "generated_at": "2026-08-07T15:58:02+0800",
+  "summary": {
+    "scenario_count": 10,
+    "recovered_count": 10,
+    "recovery_success_rate": 1.0,
+    "recovery_mean_seconds": 1.8633228200022132,
+    "recovery_max_seconds": 1.9575983000104316,
+    "duplicate_external_calls": 10,
+    "duplicate_subtasks": 0,
+    "state_inconsistencies": 0,
+    "report_query_p95_ms": 2.2665999713353813
+  },
+  "results": [
+    {
+      "run_id": "fault-injection-run",
+      "status": "completed",
+      "recovered": true,
+      "recovery_seconds": 0.0943565999623388,
+      "task_count": 1,
+      "source_count": 1,
+      "duplicate_subtasks": 0,
+      "state_inconsistencies": 0,
+      "report_query_mean_ms": 1.297760000064348,
+      "report_query_p95_ms": 1.5935999690555036,
+      "external_calls": {
+        "reporter": 1,
+        "search": 2,
+        "summary": 1
+      },
+      "fault_phase": "search",
+      "controller_recovery_seconds": 1.94300430000294,
+      "duplicate_external_calls": 1,
+      "scenario_id": "sqlite_search_001",
+      "backend": "sqlite"
+    },
+    {
+      "run_id": "fault-injection-run",
+      "status": "completed",
+      "recovered": true,
+      "recovery_seconds": 0.09319939999841154,
+      "task_count": 1,
+      "source_count": 1,
+      "duplicate_subtasks": 0,
+      "state_inconsistencies": 0,
+      "report_query_mean_ms": 1.2467800038090597,
+      "report_query_p95_ms": 1.6246000304818153,
+      "external_calls": {
+        "reporter": 1,
+        "search": 2,
+        "summary": 1
+      },
+      "fault_phase": "search",
+      "controller_recovery_seconds": 1.8908800999633968,
+      "duplicate_external_calls": 1,
+      "scenario_id": "sqlite_search_002",
+      "backend": "sqlite"
+    },
+    {
+      "run_id": "fault-injection-run",
+      "status": "completed",
+      "recovered": true,
+      "recovery_seconds": 0.12126770004397258,
+      "task_count": 1,
+      "source_count": 1,
+      "duplicate_subtasks": 0,
+      "state_inconsistencies": 0,
+      "report_query_mean_ms": 1.4694899960886687,
+      "report_query_p95_ms": 1.7911999602802098,
+      "external_calls": {
+        "reporter": 1,
+        "search": 2,
+        "summary": 1
+      },
+      "fault_phase": "search",
+      "controller_recovery_seconds": 1.9575983000104316,
+      "duplicate_external_calls": 1,
+      "scenario_id": "sqlite_search_003",
+      "backend": "sqlite"
+    },
+    {
+      "run_id": "fault-injection-run",
+      "status": "completed",
+      "recovered": true,
+      "recovery_seconds": 0.06356749997939914,
+      "task_count": 1,
+      "source_count": 1,
+      "duplicate_subtasks": 0,
+      "state_inconsistencies": 0,
+      "report_query_mean_ms": 1.1489000035605084,
+      "report_query_p95_ms": 1.7443000106140971,
+      "external_calls": {
+        "reporter": 1,
+        "search": 1,
+        "summary": 2
+      },
+      "fault_phase": "summary",
+      "controller_recovery_seconds": 1.8322229000041261,
+      "duplicate_external_calls": 1,
+      "scenario_id": "sqlite_summary_001",
+      "backend": "sqlite"
+    },
+    {
+      "run_id": "fault-injection-run",
+      "status": "completed",
+      "recovered": true,
+      "recovery_seconds": 0.08860730001470074,
+      "task_count": 1,
+      "source_count": 1,
+      "duplicate_subtasks": 0,
+      "state_inconsistencies": 0,
+      "report_query_mean_ms": 1.2609300028998405,
+      "report_query_p95_ms": 1.6187999863177538,
+      "external_calls": {
+        "reporter": 1,
+        "search": 1,
+        "summary": 2
+      },
+      "fault_phase": "summary",
+      "controller_recovery_seconds": 1.8017778000212274,
+      "duplicate_external_calls": 1,
+      "scenario_id": "sqlite_summary_002",
+      "backend": "sqlite"
+    },
+    {
+      "run_id": "fault-injection-run",
+      "status": "completed",
+      "recovered": true,
+      "recovery_seconds": 0.06174390000523999,
+      "task_count": 1,
+      "source_count": 1,
+      "duplicate_subtasks": 0,
+      "state_inconsistencies": 0,
+      "report_query_mean_ms": 1.0690499989626308,
+      "report_query_p95_ms": 1.5736999921500683,
+      "external_calls": {
+        "reporter": 1,
+        "search": 1,
+        "summary": 2
+      },
+      "fault_phase": "summary",
+      "controller_recovery_seconds": 1.8864557999768294,
+      "duplicate_external_calls": 1,
+      "scenario_id": "sqlite_summary_003",
+      "backend": "sqlite"
+    },
+    {
+      "run_id": "fault-injection-run",
+      "status": "completed",
+      "recovered": true,
+      "recovery_seconds": 0.038522499962709844,
+      "task_count": 1,
+      "source_count": 1,
+      "duplicate_subtasks": 0,
+      "state_inconsistencies": 0,
+      "report_query_mean_ms": 1.123523337688918,
+      "report_query_p95_ms": 1.7331999843008816,
+      "external_calls": {
+        "reporter": 2,
+        "search": 1,
+        "summary": 1
+      },
+      "fault_phase": "reporter",
+      "controller_recovery_seconds": 1.740626999991946,
+      "duplicate_external_calls": 1,
+      "scenario_id": "sqlite_reporter_001",
+      "backend": "sqlite"
+    },
+    {
+      "run_id": "fault-injection-run",
+      "status": "completed",
+      "recovered": true,
+      "recovery_seconds": 0.040832399972714484,
+      "task_count": 1,
+      "source_count": 1,
+      "duplicate_subtasks": 0,
+      "state_inconsistencies": 0,
+      "report_query_mean_ms": 1.5743233321700245,
+      "report_query_p95_ms": 2.2665999713353813,
+      "external_calls": {
+        "reporter": 2,
+        "search": 1,
+        "summary": 1
+      },
+      "fault_phase": "reporter",
+      "controller_recovery_seconds": 1.8772880000178702,
+      "duplicate_external_calls": 1,
+      "scenario_id": "sqlite_reporter_002",
+      "backend": "sqlite"
+    },
+    {
+      "run_id": "fault-injection-run",
+      "status": "completed",
+      "recovered": true,
+      "recovery_seconds": 0.04109840001910925,
+      "task_count": 1,
+      "source_count": 1,
+      "duplicate_subtasks": 0,
+      "state_inconsistencies": 0,
+      "report_query_mean_ms": 1.4230566681362689,
+      "report_query_p95_ms": 1.9390999805182219,
+      "external_calls": {
+        "reporter": 2,
+        "search": 1,
+        "summary": 1
+      },
+      "fault_phase": "reporter",
+      "controller_recovery_seconds": 1.894073000003118,
+      "duplicate_external_calls": 1,
+      "scenario_id": "sqlite_reporter_003",
+      "backend": "sqlite"
+    },
+    {
+      "run_id": "7dac7c1e-10f3-4bda-9d4b-c36adc346379",
+      "status": "completed",
+      "recovered": true,
+      "recovery_seconds": 0.0645601999713108,
+      "task_count": 1,
+      "source_count": 1,
+      "duplicate_subtasks": 0,
+      "state_inconsistencies": 0,
+      "report_query_mean_ms": 1.1355333379469812,
+      "report_query_p95_ms": 1.373999984934926,
+      "external_calls": {
+        "reporter": 1,
+        "search": 1,
+        "summary": 2
+      },
+      "fault_phase": "summary",
+      "process_type": "uvicorn",
+      "controller_recovery_seconds": 1.8093010000302456,
+      "duplicate_external_calls": 1,
+      "scenario_id": "sqlite_uvicorn_summary_001",
+      "backend": "sqlite"
+    }
+  ]
+}

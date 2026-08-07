@@ -34,9 +34,10 @@ def test_relative_checkpoint_path_resolves_from_backend() -> None:
         sqlite_checkpoint_path="./data/test-checkpoints.sqlite3",
     )
 
-    assert config.resolved_sqlite_checkpoint_path() == (
-        BACKEND_DIR / "data" / "test-checkpoints.sqlite3"
-    ).resolve()
+    assert (
+        config.resolved_sqlite_checkpoint_path()
+        == (BACKEND_DIR / "data" / "test-checkpoints.sqlite3").resolve()
+    )
 
 
 @pytest.mark.asyncio
@@ -47,9 +48,7 @@ async def test_todo_item_survives_checkpointer_reopen(
     monkeypatch.setenv("LANGGRAPH_STRICT_MSGPACK", "true")
     database_path = tmp_path / "checkpoints.sqlite3"
     config = Configuration(sqlite_checkpoint_path=str(database_path))
-    runtime_config = {
-        "configurable": {"thread_id": "strict-todo-roundtrip"}
-    }
+    runtime_config = {"configurable": {"thread_id": "strict-todo-roundtrip"}}
     todo = TodoItem(
         id=1,
         title="Persistence test",
@@ -77,6 +76,8 @@ def test_research_endpoints_share_lifespan_checkpointer(tmp_path) -> None:
         enable_notes=False,
         use_tool_calling=False,
         sqlite_checkpoint_path=str(tmp_path / "app.sqlite3"),
+        sqlite_repository_path=str(tmp_path / "research.sqlite3"),
+        auto_create_business_schema=True,
     )
     received_checkpointers = []
     received_thread_ids: list[str] = []
@@ -226,9 +227,7 @@ async def test_resume_from_summarize_does_not_repeat_search(
         interrupted = await agent.graph.aget_state(runtime_config)
         history = [
             snapshot
-            async for snapshot in agent.graph.aget_state_history(
-                runtime_config
-            )
+            async for snapshot in agent.graph.aget_state_history(runtime_config)
         ]
 
         assert search_calls == 1

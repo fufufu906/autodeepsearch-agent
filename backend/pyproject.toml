@@ -26,6 +26,8 @@ dependencies = [
     "aiosqlite>=0.22.1",
     "langgraph-checkpoint-postgres>=3.1.0",
     "psycopg[binary,pool]>=3.3.4",
+    "sqlalchemy>=2.0.51",
+    "alembic>=1.18.5",
 ]
 
 [project.optional-dependencies]
@@ -83,6 +85,10 @@ pythonpath = ["."]
 markers = [
     "persistence_acceptance: SQLite persistence acceptance tests",
     "postgres_acceptance: PostgreSQL Checkpointer acceptance tests",
+    "postgres_repository_acceptance: PostgreSQL business repository tests",
+    "postgres_migration_acceptance: PostgreSQL Alembic round-trip tests",
+    "postgres_disconnect_acceptance: PostgreSQL transient disconnect tests",
+    "upgrade_compatibility: previous-release checkpoint compatibility tests",
 ]
 
 [tool.coverage.run]
