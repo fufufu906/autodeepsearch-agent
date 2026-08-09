@@ -19,6 +19,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from loguru import logger
@@ -27,6 +28,12 @@ from pydantic import BaseModel, Field, ValidationError
 from src1.agent import DeepResearchAgent
 from src1.config import Configuration, SearchAPI
 from src1.db import open_repository
+from src1.observability import (
+    TraceContextMiddleware,
+    configure_logging,
+    get_trace_id,
+    log_event,
+)
 from src1.persistence import (
     PersistenceUnavailableError,
     open_checkpointer,
@@ -35,6 +42,7 @@ from src1.persistence.reconciliation import ProjectionReconciler
 from src1.runtime import (
     BlockingExecutor,
     ConcurrencyController,
+    RateLimitMiddleware,
     ResearchRequestTimeout,
     RunManager,
     RuntimeMetrics,
@@ -43,23 +51,6 @@ from src1.runtime import (
     wait_until_deadline,
 )
 from src1.security import redact_sensitive_text
-
-# 添加控制台日志处理程序
-logger.add(
-    sys.stderr,
-    level="INFO",
-    format="<green>{time:YYYY-MM-DD HH:mm:ss}</green> | <level>{level: <4}</level> | <cyan>using_function:{function}</cyan> | <cyan>{file}:{line}</cyan> | <level>{message}</level>",
-    colorize=True,
-)
-
-
-# 添加错误日志文件处理程序
-logger.add(
-    sink=sys.stderr,
-    level="ERROR",
-    format="<green>{time:YYYY-MM-DD HH:mm:ss}</green> | <level>{level: <4}</level> | <cyan>using_function:{function}</cyan> | <cyan>{file}:{line}</cyan> | <level>{message}</level>",
-    colorize=True,
-)
 
 
 class ResearchRequest(BaseModel):
@@ -315,6 +306,18 @@ async def _mark_stream_interrupted(
             else "unknown"
         ),
     )
+    log_event(
+        "run_interrupted" if target_status == "interrupted" else "run_failed",
+        run_id=run_id,
+        status=target_status,
+        reason=(
+            "request_timeout"
+            if isinstance(error, ResearchRequestTimeout)
+            else "sse_disconnect"
+            if isinstance(error, asyncio.CancelledError)
+            else "unknown"
+        ),
+    )
     return target_status
 
 
@@ -333,6 +336,17 @@ def _safe_persistence_error(
 
 def create_app() -> FastAPI:
     """Create and configure the FastAPI application."""
+    try:
+        bootstrap_config = Configuration.from_env()
+    except ValidationError:
+        # Lifespan owns the user-facing startup validation contract. Defaults
+        # are sufficient to assemble middleware for an app that will refuse
+        # startup before serving requests.
+        bootstrap_config = Configuration()
+    configure_logging(
+        log_format=bootstrap_config.log_format,
+        level=bootstrap_config.log_level,
+    )
 
     def log_startup_configuration(config: Configuration) -> None:
         logger.info(
@@ -391,6 +405,11 @@ def create_app() -> FastAPI:
             application.state.resume_claims = set()
             application.state.resume_claim_lock = asyncio.Lock()
             log_startup_configuration(config)
+            log_event(
+                "application_started",
+                checkpoint_backend=config.checkpoint_backend,
+                log_format=config.log_format,
+            )
             logger.info(
                 "LangGraph checkpointer ready: backend={}",
                 config.checkpoint_backend,
@@ -450,10 +469,11 @@ def create_app() -> FastAPI:
                                 ),
                                 status_reason="application_shutdown",
                             )
-                        except Exception:
-                            logger.exception(
-                                "Failed to persist shutdown state for run {}",
+                        except Exception as exc:
+                            logger.error(
+                                "Failed to persist shutdown state for run {}: {}",
                                 run_id,
+                                type(exc).__name__,
                             )
                 await blocking_executor.shutdown()
                 # Once blocking providers have returned, every cancelled owner
@@ -476,6 +496,9 @@ def create_app() -> FastAPI:
         agent.run_manager = app.state.run_manager
         agent.blocking_executor = app.state.blocking_executor
         agent.metrics = app.state.runtime_metrics
+        tool_tracker = getattr(agent, "_tool_tracker", None)
+        if tool_tracker is not None:
+            tool_tracker.set_metrics(app.state.runtime_metrics)
         return agent
 
     def ensure_accepting_research() -> None:
@@ -534,10 +557,11 @@ def create_app() -> FastAPI:
                     run.run_id,
                     mark_recoverable_interrupted=True,
                 )
-            except Exception:
-                logger.exception(
-                    "Startup reconciliation failed for run {}",
+            except Exception as exc:
+                logger.error(
+                    "Startup reconciliation failed for run {}: {}",
                     run.run_id,
+                    type(exc).__name__,
                 )
 
     async def reconcile_before_query(
@@ -570,34 +594,125 @@ def create_app() -> FastAPI:
     @app.exception_handler(PersistenceUnavailableError)
     async def persistence_unavailable_handler(
         _request: Request,
-        exc: PersistenceUnavailableError,
+        _exc: PersistenceUnavailableError,
     ) -> JSONResponse:
         return JSONResponse(
             status_code=503,
             content={
-                "detail": "Persistence unavailable",
-                "database": exc.database,
-                "operation": exc.operation,
-                "reason": exc.reason,
+                "error": {
+                    "code": "persistence_unavailable",
+                    "message": "Persistence service is temporarily unavailable",
+                    "trace_id": get_trace_id(),
+                    "retryable": True,
+                }
+            },
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error_handler(
+        _request: Request,
+        _exc: RequestValidationError,
+    ) -> JSONResponse:
+        """Return stable validation errors without echoing request bodies."""
+        return JSONResponse(
+            status_code=422,
+            content={
+                "error": {
+                    "code": "request_validation_error",
+                    "message": "Request validation failed",
+                    "trace_id": get_trace_id(),
+                    "retryable": False,
+                }
+            },
+        )
+
+    @app.exception_handler(Exception)
+    async def unhandled_error_handler(
+        _request: Request,
+        exc: Exception,
+    ) -> JSONResponse:
+        """Keep internal exceptions and stack traces on the server."""
+        logger.error("Unhandled request error: {}", type(exc).__name__)
+        return JSONResponse(
+            status_code=500,
+            content={
+                "error": {
+                    "code": "internal_error",
+                    "message": "An internal server error occurred",
+                    "trace_id": get_trace_id(),
+                    "retryable": False,
+                }
             },
         )
 
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_origins=bootstrap_config.resolved_cors_origins(),
+        allow_credentials=bootstrap_config.cors_allow_credentials,
+        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type", "X-Trace-ID"],
+        expose_headers=[
+            "X-Trace-ID",
+            "X-Run-ID",
+            "X-Thread-ID",
+            "X-RateLimit-Limit",
+            "X-RateLimit-Remaining",
+        ],
     )
+    app.add_middleware(
+        RateLimitMiddleware,
+        enabled=bootstrap_config.rate_limit_enabled,
+        requests=bootstrap_config.rate_limit_requests,
+        research_requests=bootstrap_config.rate_limit_research_requests,
+        window_seconds=bootstrap_config.rate_limit_window_seconds,
+    )
+    # Added last so trace context wraps CORS, rate-limit errors, and streaming.
+    app.add_middleware(TraceContextMiddleware)
 
     @app.get("/healthz")
     def health_check() -> Dict[str, str]:
         return {"status": "ok"}
 
+    @app.get("/health/live")
+    def liveness() -> dict[str, str]:
+        """Report only whether the API process can serve HTTP."""
+        return {"status": "alive"}
+
+    @app.get("/health/ready")
+    async def readiness() -> JSONResponse:
+        """Check lifecycle state and one bounded repository query."""
+        if not getattr(app.state, "accepting_research", False):
+            return JSONResponse(status_code=503, content={"status": "not_ready"})
+        try:
+            await asyncio.wait_for(
+                asyncio.gather(
+                    app.state.repository.list_runs(limit=1),
+                    app.state.checkpointer.aget_tuple(
+                        {"configurable": {"thread_id": "__readiness__"}}
+                    ),
+                ),
+                timeout=2,
+            )
+        except Exception as exc:
+            logger.warning("Readiness repository check failed: {}", type(exc).__name__)
+            return JSONResponse(
+                status_code=503,
+                content={"status": "not_ready", "reason": "persistence_unavailable"},
+            )
+        return JSONResponse(content={"status": "ready"})
+
     @app.get("/metrics/runtime")
     def runtime_metrics() -> dict[str, Any]:
         """Expose the single-process stage-five metric snapshot."""
         return app.state.runtime_metrics.snapshot()
+
+    @app.get("/research/runs/{run_id}/metrics")
+    def run_runtime_metrics(run_id: UUID) -> dict[str, Any]:
+        """Return bounded process-lifetime LLM usage for one run."""
+        payload = app.state.runtime_metrics.run_usage_snapshot(str(run_id))
+        if payload is None:
+            raise HTTPException(status_code=404, detail="Run metrics not available")
+        return payload
 
     @app.post("/research", response_model=ResearchResponse)
     async def run_research(
@@ -609,6 +724,7 @@ def create_app() -> FastAPI:
         thread_id = run_id
         run_created = False
         owner_task: asyncio.Task[Any] | None = None
+        trace_id = get_trace_id()
         try:
             config = _build_config(app.state.configuration, payload)
             await app.state.repository.create_run(
@@ -617,6 +733,12 @@ def create_app() -> FastAPI:
                 topic=payload.topic,
             )
             run_created = True
+            log_event(
+                "run_created",
+                run_id=run_id,
+                thread_id=thread_id,
+                trace_id=trace_id,
+            )
             app.state.active_run_ids.add(run_id)
             owner_task = asyncio.current_task()
             await app.state.run_manager.bind_owner_task(run_id, owner_task)
@@ -677,6 +799,7 @@ def create_app() -> FastAPI:
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
         except Exception as e:
+            logger.error("Synchronous research request failed: {}", type(e).__name__)
             if run_created:
                 await app.state.repository.update_run_status(
                     run_id=run_id,
@@ -684,7 +807,15 @@ def create_app() -> FastAPI:
                     current_phase="created",
                     error=_safe_persistence_error(e, app.state.configuration),
                 )
-            raise HTTPException(status_code=500, detail=str(e))
+            raise HTTPException(
+                status_code=500,
+                detail={
+                    "code": "internal_error",
+                    "message": "Research execution failed",
+                    "trace_id": get_trace_id(),
+                    "retryable": False,
+                },
+            ) from e
         finally:
             app.state.active_run_ids.discard(run_id)
             if owner_task is not None:
@@ -705,12 +836,19 @@ def create_app() -> FastAPI:
         ensure_accepting_research()
         run_id = str(uuid4())
         thread_id = run_id
+        trace_id = get_trace_id()
         try:
             config = _build_config(app.state.configuration, payload)
             await app.state.repository.create_run(
                 run_id=run_id,
                 thread_id=thread_id,
                 topic=payload.topic,
+            )
+            log_event(
+                "run_created",
+                run_id=run_id,
+                thread_id=thread_id,
+                trace_id=trace_id,
             )
             agent = build_agent(config)
         except ValueError as exc:
@@ -784,7 +922,7 @@ def create_app() -> FastAPI:
                 }
                 yield f"data: {json.dumps(error_payload, ensure_ascii=False)}\n\n"
             except Exception as exc:  # pragma: no cover - defensive guardrail
-                logger.exception("Streaming research failed")
+                logger.error("Streaming research failed: {}", type(exc).__name__)
                 await _mark_stream_interrupted(
                     app.state.repository,
                     run_id=run_id,
@@ -794,7 +932,9 @@ def create_app() -> FastAPI:
                 )
                 error_payload = {
                     "types": "error",
-                    "detail": _safe_persistence_error(exc, config),
+                    "code": "internal_error",
+                    "detail": "Research stream failed",
+                    "trace_id": get_trace_id(),
                 }
                 yield f"data: {json.dumps(error_payload, ensure_ascii=False)}\n\n"
             finally:
@@ -1006,6 +1146,11 @@ def create_app() -> FastAPI:
                     "cancel_requested_total",
                     identifier,
                 )
+                log_event(
+                    "cancel_requested",
+                    run_id=identifier,
+                    thread_id=run.thread_id,
+                )
             if not active:
                 await mark_user_cancelled(identifier)
             response.status_code = 202 if first_request else 200
@@ -1136,7 +1281,7 @@ def create_app() -> FastAPI:
                 }
                 yield f"data: {json.dumps(error_payload, ensure_ascii=False)}\n\n"
             except Exception as exc:
-                logger.exception("Resumed research failed")
+                logger.error("Resumed research failed: {}", type(exc).__name__)
                 await _mark_stream_interrupted(
                     app.state.repository,
                     run_id=identifier,
@@ -1146,10 +1291,9 @@ def create_app() -> FastAPI:
                 )
                 error_payload = {
                     "types": "error",
-                    "detail": _safe_persistence_error(
-                        exc,
-                        app.state.configuration,
-                    ),
+                    "code": "internal_error",
+                    "detail": "Research resume failed",
+                    "trace_id": get_trace_id(),
                 }
                 yield f"data: {json.dumps(error_payload, ensure_ascii=False)}\n\n"
             finally:

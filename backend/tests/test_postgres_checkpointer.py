@@ -69,16 +69,12 @@ async def test_postgres_connection_error_is_clear_and_redacted() -> None:
 
     @asynccontextmanager
     async def failed_connection():
-        raise psycopg.OperationalError(
-            f"could not connect using password {secret}"
-        )
+        raise psycopg.OperationalError(f"could not connect using password {secret}")
         yield  # pragma: no cover
 
     config = Configuration(
         checkpoint_backend="postgres",
-        database_url=(
-            f"postgresql://user:{secret}@localhost:65432/database"
-        ),
+        database_url=(f"postgresql://user:{secret}@localhost:65432/database"),
     )
 
     with patch(
@@ -159,12 +155,8 @@ async def _assert_postgres_threads_are_isolated() -> None:
             {"value": 20},
             config={"configurable": {"thread_id": thread_b}},
         )
-        state_a = await graph.aget_state(
-            {"configurable": {"thread_id": thread_a}}
-        )
-        state_b = await graph.aget_state(
-            {"configurable": {"thread_id": thread_b}}
-        )
+        state_a = await graph.aget_state({"configurable": {"thread_id": thread_a}})
+        state_b = await graph.aget_state({"configurable": {"thread_id": thread_b}})
 
     assert state_a.values["value"] == 11
     assert state_b.values["value"] == 21

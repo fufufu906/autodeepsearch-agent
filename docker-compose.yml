@@ -1,0 +1,56 @@
+name: autodeepsearch
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-autodeepsearch}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local-dev-only}
+      POSTGRES_DB: ${POSTGRES_DB:-autodeepsearch}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
+  backend:
+    build:
+      context: ./backend
+    restart: unless-stopped
+    init: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      CHECKPOINT_BACKEND: postgres
+      DATABASE_URL: postgresql://${POSTGRES_USER:-autodeepsearch}:${POSTGRES_PASSWORD:-local-dev-only}@postgres:5432/${POSTGRES_DB:-autodeepsearch}
+      BUSINESS_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-autodeepsearch}:${POSTGRES_PASSWORD:-local-dev-only}@postgres:5432/${POSTGRES_DB:-autodeepsearch}
+      RUN_ALEMBIC_MIGRATIONS: "true"
+      LOG_FORMAT: json
+      LOG_LEVEL: INFO
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:3000}
+      CORS_ALLOW_CREDENTIALS: "false"
+      RATE_LIMIT_ENABLED: "true"
+      LLM_PROVIDER: ${LLM_PROVIDER:-ollama}
+      LOCAL_LLM: ${LOCAL_LLM:-llama3.2}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      ENABLE_NOTES: "false"
+      USE_TOOL_CALLING: "false"
+    ports:
+      - "127.0.0.1:${BACKEND_PORT:-8000}:8000"
+    volumes:
+      - backend_notes:/app/notes
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 20s
+
+volumes:
+  postgres_data:
+  backend_notes:

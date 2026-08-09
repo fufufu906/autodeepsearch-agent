@@ -8,6 +8,7 @@ import threading
 import time
 import warnings
 from collections.abc import AsyncIterator, Callable, Iterator
+from functools import wraps
 from pathlib import Path
 from typing import Any, cast
 from urllib.parse import urlparse
@@ -41,6 +42,13 @@ with warnings.catch_warnings():
 from src1.config import Configuration
 from src1.db.repositories import ResearchRepository
 from src1.models import SearchArtifact, SummaryState, SummaryStateOutput, TodoItem
+from src1.observability import (
+    TokenUsageTracker,
+    get_trace_id,
+    log_event,
+    observe_node,
+    observe_tool,
+)
 from src1.prompts import (
     report_writer_instructions,
     task_summarizer_instructions,
@@ -67,23 +75,94 @@ from src1.service.tool_events import ToolCallTracker
 class _SafeStreamingHelloAgentsLLM(HelloAgentsLLM):
     """Handle OpenAI-compatible stream tail chunks that contain no choices."""
 
+    def _set_thread_usage(self, usage: Any) -> None:
+        local = getattr(self, "_usage_local", None)
+        if local is None:
+            local = threading.local()
+            self._usage_local = local
+        payload = self._usage_payload(usage)
+        existing = getattr(local, "value", None) or {}
+        if payload:
+            for key, value in payload.items():
+                existing[key] = existing.get(key, 0) + value
+        local.value = existing or None
+
+    @staticmethod
+    def _usage_payload(usage: Any) -> dict[str, int] | None:
+        if usage is None:
+            return None
+        payload = {
+            "prompt_tokens": getattr(usage, "prompt_tokens", None),
+            "completion_tokens": getattr(usage, "completion_tokens", None),
+            "total_tokens": getattr(usage, "total_tokens", None),
+        }
+        return {
+            key: int(value)
+            for key, value in payload.items()
+            if isinstance(value, int) and value >= 0
+        } or None
+
+    def consume_thread_usage(self) -> dict[str, int] | None:
+        """Return and clear usage captured in the current blocking worker."""
+        local = getattr(self, "_usage_local", None)
+        usage = getattr(local, "value", None) if local is not None else None
+        if local is not None:
+            local.value = None
+        return usage
+
+    def invoke(self, messages: list[dict[str, str]], **kwargs: Any) -> str:
+        """Capture provider usage from non-streaming OpenAI responses."""
+        try:
+            response = self._client.chat.completions.create(
+                model=self.model,
+                messages=messages,
+                temperature=kwargs.get("temperature", self.temperature),
+                max_tokens=kwargs.get("max_tokens", self.max_tokens),
+                **{
+                    key: value
+                    for key, value in kwargs.items()
+                    if key not in {"temperature", "max_tokens"}
+                },
+            )
+            self._set_thread_usage(getattr(response, "usage", None))
+            return response.choices[0].message.content or ""
+        except Exception as exc:
+            if isinstance(exc, HelloAgentsException):
+                raise
+            raise HelloAgentsException(f"LLM调用失败: {exc}") from exc
+
     def think(
         self,
         messages: list[dict[str, str]],
         temperature: float | None = None,
     ) -> Iterator[str]:
         try:
-            response = self._client.chat.completions.create(
-                model=self.model,
-                messages=messages,
-                temperature=(
+            parameters = {
+                "model": self.model,
+                "messages": messages,
+                "temperature": (
                     temperature if temperature is not None else self.temperature
                 ),
-                max_tokens=self.max_tokens,
-                stream=True,
-            )
+                "max_tokens": self.max_tokens,
+                "stream": True,
+                "stream_options": {"include_usage": True},
+            }
+            try:
+                response = self._client.chat.completions.create(**parameters)
+            except Exception as exc:
+                text = str(exc).lower()
+                if not any(
+                    marker in text
+                    for marker in ("stream_options", "include_usage", "unsupported")
+                ):
+                    raise
+                parameters.pop("stream_options")
+                response = self._client.chat.completions.create(**parameters)
 
+            usage = None
             for chunk in response:
+                if getattr(chunk, "usage", None) is not None:
+                    usage = chunk.usage
                 choices = getattr(chunk, "choices", None)
                 if not choices:
                     continue
@@ -91,6 +170,7 @@ class _SafeStreamingHelloAgentsLLM(HelloAgentsLLM):
                 content = getattr(delta, "content", None) or ""
                 if content:
                     yield content
+            self._set_thread_usage(usage)
         except Exception as exc:
             if isinstance(exc, HelloAgentsException):
                 raise
@@ -172,12 +252,14 @@ def _make_initial_state(
     *,
     run_id: str,
     thread_id: str,
+    trace_id: str | None = None,
 ) -> SummaryState:
     if run_id != thread_id:
         raise ValueError("SQLite validation stage requires thread_id == run_id")
     return {
         "run_id": run_id,
         "thread_id": thread_id,
+        "trace_id": trace_id or get_trace_id() or "",
         "run_status": "created",
         "current_phase": "created",
         "research_topic": topic,
@@ -366,6 +448,10 @@ class DeepResearchAgent:
         """Update the business projection when a repository is configured."""
         repository = getattr(self, "repository", None)
         run_id = state.get("run_id")
+        previous_phase = state.get("current_phase", "unknown")
+        metrics = getattr(self, "metrics", None)
+        if metrics is not None and previous_phase != current_phase:
+            metrics.increment_phase_transition(previous_phase, current_phase)
         if repository is not None and run_id:
             await repository.update_run_status(
                 run_id=run_id,
@@ -443,15 +529,41 @@ class DeepResearchAgent:
 
     def _record_retry(self, operation: str, error: BaseException) -> None:
         """Record one bounded retry label when metrics are configured."""
+        reason = retry_reason(error)
         metrics = getattr(self, "metrics", None)
         if metrics is not None:
-            metrics.increment_retry(operation, retry_reason(error))
+            metrics.increment_retry(operation, reason)
+        log_event(
+            "retry_scheduled",
+            operation=operation,
+            reason=reason,
+            error_type=type(error).__name__,
+        )
 
     def _record_provider_timeout(self) -> None:
         """Record one provider timeout when metrics are configured."""
         metrics = getattr(self, "metrics", None)
         if metrics is not None:
             metrics.increment("provider_timeout_total")
+
+    def _token_usage_tracker(self) -> TokenUsageTracker:
+        """Return the lazily configured usage tracker for this agent."""
+        tracker = getattr(self, "token_usage_tracker", None)
+        if tracker is None:
+            tracker = TokenUsageTracker(
+                metrics=getattr(self, "metrics", None),
+                provider=self.config.llm_provider,
+                model=self.config.resolved_model() or "unknown",
+                pricing_path=self.config.resolved_model_pricing_path(),
+                enable_estimation=self.config.enable_token_estimation,
+            )
+            self.token_usage_tracker = tracker
+        return tracker
+
+    def _consume_llm_usage(self) -> dict[str, int] | None:
+        """Read usage captured by the current blocking worker when supported."""
+        consumer = getattr(getattr(self, "llm", None), "consume_thread_usage", None)
+        return consumer() if callable(consumer) else None
 
     # ── note persistence (unchanged) ──────────────────────────────────────
     def _persist_final_report(
@@ -571,22 +683,35 @@ class DeepResearchAgent:
         *,
         run_id: str,
         thread_id: str,
+        trace_id: str | None = None,
     ) -> SummaryStateOutput:
         """Run one research workflow asynchronously."""
-        async with self._run_registry().run_scope(
-            run_id,
-            task_limit=self.config.run_task_concurrency,
-        ):
-            initial = _make_initial_state(
-                topic,
-                run_id=run_id,
-                thread_id=thread_id,
-            )
-            runtime_config = self._runtime_config(thread_id)
-            final = await self.graph.ainvoke(
-                initial,
-                config=runtime_config,
-            )
+        started = time.perf_counter()
+        status = "failed"
+        try:
+            async with self._run_registry().run_scope(
+                run_id,
+                task_limit=self.config.run_task_concurrency,
+            ):
+                initial = _make_initial_state(
+                    topic,
+                    run_id=run_id,
+                    thread_id=thread_id,
+                    trace_id=trace_id,
+                )
+                runtime_config = self._runtime_config(thread_id)
+                final = await self.graph.ainvoke(
+                    initial,
+                    config=runtime_config,
+                )
+                status = final.get("run_status", "completed")
+        except asyncio.CancelledError:
+            status = "cancelled"
+            raise
+        finally:
+            metrics = getattr(self, "metrics", None)
+            if metrics is not None:
+                metrics.observe_run_duration(status, time.perf_counter() - started)
 
         return SummaryStateOutput(
             run_id=run_id,
@@ -602,47 +727,62 @@ class DeepResearchAgent:
         *,
         run_id: str,
         thread_id: str,
+        trace_id: str | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         """Stream events from one research workflow."""
-        async with self._run_registry().run_scope(
-            run_id,
-            task_limit=self.config.run_task_concurrency,
-        ):
-            initial = _make_initial_state(
-                topic,
-                run_id=run_id,
-                thread_id=thread_id,
-            )
-            runtime_config = self._runtime_config(thread_id)
-            if runtime_config is None:
-                raise ValueError("checkpointer is required for streaming runs")
-
-            await self.graph.aupdate_state(
-                runtime_config,
-                initial,
-                as_node=START,
-            )
-            yield {
-                "types": "run_created",
-                "run_id": run_id,
-                "thread_id": thread_id,
-                "status": "created",
-            }
-            yield {
-                "types": "status",
-                "message": "初始化研究流程",
-                "run_id": run_id,
-            }
-            async for mode, chunk in self.graph.astream(  # type: ignore
-                None,
-                config=runtime_config,
-                stream_mode=["custom"],
+        started = time.perf_counter()
+        status = "failed"
+        try:
+            async with self._run_registry().run_scope(
+                run_id,
+                task_limit=self.config.run_task_concurrency,
             ):
-                if mode == "custom":
-                    inner = chunk.get("sse")
-                    if inner is not None:
-                        inner.setdefault("run_id", run_id)
-                        yield inner
+                initial = _make_initial_state(
+                    topic,
+                    run_id=run_id,
+                    thread_id=thread_id,
+                    trace_id=trace_id,
+                )
+                runtime_config = self._runtime_config(thread_id)
+                if runtime_config is None:
+                    raise ValueError("checkpointer is required for streaming runs")
+
+                await self.graph.aupdate_state(
+                    runtime_config,
+                    initial,
+                    as_node=START,
+                )
+                yield {
+                    "types": "run_created",
+                    "run_id": run_id,
+                    "thread_id": thread_id,
+                    "status": "created",
+                    "trace_id": trace_id or get_trace_id(),
+                }
+                yield {
+                    "types": "status",
+                    "message": "初始化研究流程",
+                    "run_id": run_id,
+                }
+                async for mode, chunk in self.graph.astream(  # type: ignore
+                    None,
+                    config=runtime_config,
+                    stream_mode=["custom"],
+                ):
+                    if mode == "custom":
+                        inner = chunk.get("sse")
+                        if inner is not None:
+                            inner.setdefault("run_id", run_id)
+                            if inner.get("types") == "final_report":
+                                status = inner.get("status", "completed")
+                            yield inner
+        except asyncio.CancelledError:
+            status = "cancelled"
+            raise
+        finally:
+            metrics = getattr(self, "metrics", None)
+            if metrics is not None:
+                metrics.observe_run_duration(status, time.perf_counter() - started)
 
     async def aget_run_state(self, thread_id: str) -> Any:
         """Return the latest checkpoint snapshot for a thread."""
@@ -673,33 +813,53 @@ class DeepResearchAgent:
         *,
         run_id: str,
         thread_id: str,
+        trace_id: str | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         """Resume a persisted run from its latest checkpoint."""
+        trace_id = trace_id or get_trace_id()
         if run_id != thread_id:
             raise ValueError("SQLite validation stage requires thread_id == run_id")
         runtime_config = self._runtime_config(thread_id)
         if runtime_config is None:
             raise ValueError("checkpointer is required to resume a run")
 
-        async with self._run_registry().run_scope(
-            run_id,
-            task_limit=self.config.run_task_concurrency,
-        ):
-            yield {
-                "types": "run_resumed",
-                "run_id": run_id,
-                "thread_id": thread_id,
-            }
-            async for mode, chunk in self.graph.astream(  # type: ignore
-                None,
-                config=runtime_config,
-                stream_mode=["custom"],
+        started = time.perf_counter()
+        status = "failed"
+        try:
+            async with self._run_registry().run_scope(
+                run_id,
+                task_limit=self.config.run_task_concurrency,
             ):
-                if mode == "custom":
-                    inner = chunk.get("sse")
-                    if inner is not None:
-                        inner.setdefault("run_id", run_id)
-                        yield inner
+                if trace_id:
+                    await self.graph.aupdate_state(
+                        runtime_config,
+                        {"trace_id": trace_id},
+                    )
+                yield {
+                    "types": "run_resumed",
+                    "run_id": run_id,
+                    "thread_id": thread_id,
+                    "trace_id": trace_id or get_trace_id(),
+                }
+                async for mode, chunk in self.graph.astream(  # type: ignore
+                    None,
+                    config=runtime_config,
+                    stream_mode=["custom"],
+                ):
+                    if mode == "custom":
+                        inner = chunk.get("sse")
+                        if inner is not None:
+                            inner.setdefault("run_id", run_id)
+                            if inner.get("types") == "final_report":
+                                status = inner.get("status", "completed")
+                            yield inner
+        except asyncio.CancelledError:
+            status = "cancelled"
+            raise
+        finally:
+            metrics = getattr(self, "metrics", None)
+            if metrics is not None:
+                metrics.observe_run_duration(status, time.perf_counter() - started)
 
     def _runtime_config(self, thread_id: str | None) -> dict[str, Any] | None:
         """Build the LangGraph config required by a persistent run."""
@@ -720,19 +880,32 @@ class DeepResearchAgent:
     ) -> Any:  # type: ignore
         builder = StateGraph(cast(Any, SummaryState))  # type: ignore
 
-        builder.add_node("mark_planning", self._mark_planning_node)  # type: ignore
-        builder.add_node("planner", self._planner_node)  # type: ignore
-        builder.add_node("search_task", self._search_task_node)  # type: ignore
+        builder.add_node(
+            "mark_planning",
+            self._observed_node("mark_planning", self._mark_planning_node),
+        )  # type: ignore
+        builder.add_node("planner", self._observed_node("planner", self._planner_node))  # type: ignore
+        builder.add_node(
+            "search_task", self._observed_node("search_task", self._search_task_node)
+        )  # type: ignore
         builder.add_node(
             "prepare_summaries",
-            self._prepare_summaries_node,
+            self._observed_node("prepare_summaries", self._prepare_summaries_node),
         )  # type: ignore
-        builder.add_node("summarize_task", self._summarize_task_node)  # type: ignore
-        builder.add_node("prepare_report", self._prepare_report_node)  # type: ignore
-        builder.add_node("reporter", self._reporter_node)  # type: ignore
+        builder.add_node(
+            "summarize_task",
+            self._observed_node("summarize_task", self._summarize_task_node),
+        )  # type: ignore
+        builder.add_node(
+            "prepare_report",
+            self._observed_node("prepare_report", self._prepare_report_node),
+        )  # type: ignore
+        builder.add_node(
+            "reporter", self._observed_node("reporter", self._reporter_node)
+        )  # type: ignore
         builder.add_node(
             "persist_report",
-            self._persist_report_node,
+            self._observed_node("persist_report", self._persist_report_node),
         )  # type: ignore
 
         builder.add_edge(START, "mark_planning")
@@ -755,6 +928,26 @@ class DeepResearchAgent:
             checkpointer=self.checkpointer,
             interrupt_before=interrupt_before,
         )
+
+    def _observed_node(
+        self,
+        name: str,
+        operation: Callable[[SummaryState], Any],
+    ) -> Callable[[SummaryState], Any]:
+        """Wrap a graph node with dynamically injected timing metrics."""
+
+        @wraps(operation)
+        async def wrapped(state: SummaryState) -> dict[str, Any]:
+            async with observe_node(
+                getattr(self, "metrics", None),
+                node=name,
+                run_id=state.get("run_id"),
+                thread_id=state.get("thread_id"),
+                trace_id=state.get("trace_id") or get_trace_id(),
+            ):
+                return await operation(state)
+
+        return wrapped
 
     async def _mark_planning_node(
         self,
@@ -827,11 +1020,13 @@ class DeepResearchAgent:
         ):
             raise_if_cancelled(run_id, run_resources)
             deadline = asyncio.get_running_loop().time() + self.config.llm_timeout
-            todo_items = await retry_async(
-                lambda: self._blocking_pool().run(
-                    self.Planner.plan_todo_list,
-                    s,
-                ),
+
+            def _plan_attempt() -> tuple[list[TodoItem], dict[str, int] | None]:
+                items = self.Planner.plan_todo_list(s)
+                return items, self._consume_llm_usage()
+
+            todo_items, planner_usage = await retry_async(
+                lambda: self._blocking_pool().run(_plan_attempt),
                 max_attempts=self.config.llm_max_attempts,
                 deadline=deadline,
                 base_delay=self.config.retry_base_delay_seconds,
@@ -847,6 +1042,14 @@ class DeepResearchAgent:
                 await self._blocking_pool().run(self.Planner.create_fallback_task, s)
             ]
             raise_if_cancelled(run_id, run_resources)
+
+        self._token_usage_tracker().record(
+            run_id=run_id,
+            operation="planner",
+            input_text=state.get("research_topic", ""),
+            output_text=str([self._serialize_task(task) for task in todo_items]),
+            provider_usage=planner_usage,
+        )
 
         for index, task in enumerate(todo_items, start=1):
             task.stream_token = f"task_{task.id}"
@@ -908,6 +1111,7 @@ class DeepResearchAgent:
                         "_task_step": 0,
                         "run_id": state.get("run_id", ""),
                         "thread_id": state.get("thread_id", ""),
+                        "trace_id": state.get("trace_id", ""),
                     },
                 )
             ]
@@ -919,6 +1123,7 @@ class DeepResearchAgent:
                     "_task_step": index,
                     "run_id": state.get("run_id", ""),
                     "thread_id": state.get("thread_id", ""),
+                    "trace_id": state.get("trace_id", ""),
                 },
             )
             for index, task in enumerate(tasks, start=1)
@@ -938,6 +1143,7 @@ class DeepResearchAgent:
                     "_search_artifact": artifact,
                     "run_id": state.get("run_id", ""),
                     "thread_id": state.get("thread_id", ""),
+                    "trace_id": state.get("trace_id", ""),
                     "research_topic": research_topic,
                     "todo_items": todo_items,
                 },
@@ -991,26 +1197,36 @@ class DeepResearchAgent:
                         asyncio.get_running_loop().time()
                         + self.config.search_timeout_seconds
                     )
-                    (
-                        search_result,
-                        notices,
-                        answer_text,
-                        backend,
-                    ) = await retry_async(
-                        lambda: self._blocking_pool().run(_safe_search),
-                        max_attempts=self.config.search_max_attempts,
-                        deadline=deadline,
-                        base_delay=self.config.retry_base_delay_seconds,
-                        max_delay=self.config.retry_max_delay_seconds,
-                        on_retry=lambda error, _attempt: self._record_retry(
-                            "search", error
-                        ),
-                    )
+                    async with observe_tool(
+                        getattr(self, "metrics", None),
+                        tool="web_search",
+                        provider=self.config.search_api.value,
+                        run_id=run_id,
+                    ):
+                        (
+                            search_result,
+                            notices,
+                            answer_text,
+                            backend,
+                        ) = await retry_async(
+                            lambda: self._blocking_pool().run(_safe_search),
+                            max_attempts=self.config.search_max_attempts,
+                            deadline=deadline,
+                            base_delay=self.config.retry_base_delay_seconds,
+                            max_delay=self.config.retry_max_delay_seconds,
+                            on_retry=lambda error, _attempt: self._record_retry(
+                                "search", error
+                            ),
+                        )
                     raise_if_cancelled(run_id, run_resources)
             except Exception as exc:
                 if isinstance(exc, TimeoutError):
                     self._record_provider_timeout()
-                logger.error("Task %d search failed after retries: %s", task.id, exc)
+                logger.error(
+                    "Task %d search failed after retries: %s",
+                    task.id,
+                    self._redact(exc),
+                )
                 search_result, notices, answer_text, backend = (
                     None,
                     [f"搜索接口异常: {self._redact(exc)}"],
@@ -1134,7 +1350,11 @@ class DeepResearchAgent:
             }
 
         except Exception as exc:
-            logger.exception("Task %d unexpected error: %s", task.id, exc)
+            logger.error(
+                "Task %d unexpected error: %s",
+                task.id,
+                self._redact(exc),
+            )
             task.status = "error"
             safe_error = self._redact(exc)
             task.notices.append(f"任务异常: {safe_error}")
@@ -1234,13 +1454,13 @@ class DeepResearchAgent:
         def _run_llm_stream() -> None:
             try:
 
-                def _stream_attempt() -> str:
+                def _stream_attempt() -> tuple[str, dict[str, int] | None]:
                     stream, getter = _make_stream()
                     emitted = False
                     try:
                         for chunk in stream:
                             if stream_cancelled.is_set():
-                                return ""
+                                return "", None
                             if chunk:
                                 emitted = True
                                 _enqueue_stream_item(("chunk", chunk))
@@ -1250,9 +1470,9 @@ class DeepResearchAgent:
                                 "LLM stream failed after emitting output"
                             ) from exc
                         raise
-                    return getter()
+                    return getter(), self._consume_llm_usage()
 
-                result = retry_sync(
+                result, provider_usage = retry_sync(
                     _stream_attempt,
                     max_attempts=self.config.llm_max_attempts,
                     deadline=(time.monotonic() + self.config.task_summary_timeout),
@@ -1262,7 +1482,7 @@ class DeepResearchAgent:
                         "summarize", error
                     ),
                 )
-                _enqueue_stream_item(("done", result))
+                _enqueue_stream_item(("done", (result, provider_usage)))
             except Exception as exc:
                 _enqueue_stream_item(("error", (exc, "")))
 
@@ -1275,6 +1495,7 @@ class DeepResearchAgent:
         summary_text = ""
         summary_chunks: list[str] = []
         summary_error: Exception | None = None
+        summary_provider_usage: dict[str, int] | None = None
 
         try:
             async for kind, payload in _consume_stream_queue(
@@ -1297,7 +1518,8 @@ class DeepResearchAgent:
                         }
                     )
                 elif kind == "done":
-                    summary_text = payload or "".join(summary_chunks)
+                    summary_result, summary_provider_usage = payload
+                    summary_text = summary_result or "".join(summary_chunks)
                 elif kind == "error":
                     summary_error, partial_summary = payload
                     summary_text = partial_summary or "".join(summary_chunks)
@@ -1326,9 +1548,9 @@ class DeepResearchAgent:
             task.status = "completed"
         else:
             logger.error(
-                "Task %d LLM stream worker failed: %s",
+                "Task {} LLM stream worker failed: {}",
                 task.id,
-                summary_error,
+                self._redact(summary_error),
             )
             safe_summary_error = self._redact(summary_error)
             task.summary = (
@@ -1352,6 +1574,15 @@ class DeepResearchAgent:
                     }
                 }
             )
+
+        self._token_usage_tracker().record(
+            run_id=run_id,
+            operation="summarize",
+            input_text=context,
+            output_text=task.summary or "",
+            provider_usage=summary_provider_usage,
+            status="success" if summary_error is None else "error",
+        )
 
         for event in self._drain_tool_events(state, step=step):
             event.setdefault("stream_token", stoken)
@@ -1397,18 +1628,21 @@ class DeepResearchAgent:
                 "execution_summary": execution_summary,
             }
 
+        reporter_usage: dict[str, int] | None = None
         try:
             async with self._concurrency_controls().llm_slot(
                 run_id=run_id,
                 run_resources=run_resources,
             ):
                 raise_if_cancelled(run_id, run_resources)
-                report = await asyncio.wait_for(
+
+                def _report_attempt() -> tuple[str, dict[str, int] | None]:
+                    generated = self.reporting.generate_report(s)
+                    return generated, self._consume_llm_usage()
+
+                report, reporter_usage = await asyncio.wait_for(
                     retry_async(
-                        lambda: self._blocking_pool().run(
-                            self.reporting.generate_report,
-                            s,
-                        ),
+                        lambda: self._blocking_pool().run(_report_attempt),
                         max_attempts=self.config.llm_max_attempts,
                         deadline=(
                             asyncio.get_running_loop().time()
@@ -1426,7 +1660,7 @@ class DeepResearchAgent:
         except Exception as exc:
             if isinstance(exc, TimeoutError):
                 self._record_provider_timeout()
-            logger.exception("Final report generation failed: %s", exc)
+            logger.error("Final report generation failed: %s", self._redact(exc))
             safe_error = RuntimeError(self._redact(exc))
             report = self.reporting.build_fallback_report(s, safe_error)
             report_degraded = True
@@ -1438,6 +1672,23 @@ class DeepResearchAgent:
                     }
                 }
             )
+
+        self._token_usage_tracker().record(
+            run_id=run_id,
+            operation="reporter",
+            input_text=str(
+                [
+                    {
+                        "status": task.status,
+                        "summary": task.summary,
+                    }
+                    for task in state.get("todo_items", [])
+                ]
+            ),
+            output_text=report,
+            provider_usage=reporter_usage,
+            status="degraded" if report_degraded else "success",
+        )
 
         return {
             "structured_report": report,
@@ -1503,6 +1754,12 @@ class DeepResearchAgent:
                         "note_path": state.get("report_note_path"),
                     }
                 }
+            )
+            log_event(
+                "run_completed" if terminal_status == "completed" else "run_failed",
+                run_id=run_id,
+                status=terminal_status,
+                degraded=report_degraded,
             )
             return {
                 "running_summary": report,

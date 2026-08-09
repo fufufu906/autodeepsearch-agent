@@ -194,13 +194,17 @@ def main() -> int:
     if args.backend_stderr and args.backend_stderr.exists():
         shutil.copyfile(args.backend_stderr, copied_stderr)
 
-    stderr_text = safe_read(copied_stderr if copied_stderr.exists() else args.backend_stderr)
+    stderr_text = safe_read(
+        copied_stderr if copied_stderr.exists() else args.backend_stderr
+    )
     unhandled_exception = contains_unhandled_exception(stderr_text)
 
     resolved_note_path: Path | None = None
     if note_path:
         candidate = Path(note_path)
-        resolved_note_path = candidate if candidate.is_absolute() else Path.cwd() / candidate
+        resolved_note_path = (
+            candidate if candidate.is_absolute() else Path.cwd() / candidate
+        )
         resolved_note_path = resolved_note_path.resolve()
     note_exists = bool(resolved_note_path and resolved_note_path.exists())
 
@@ -210,7 +214,9 @@ def main() -> int:
     final_report_positions = [
         index for index, value in enumerate(event_types) if value == "final_report"
     ]
-    done_positions = [index for index, value in enumerate(event_types) if value == "done"]
+    done_positions = [
+        index for index, value in enumerate(event_types) if value == "done"
+    ]
     final_before_done = bool(
         final_report_positions
         and done_positions

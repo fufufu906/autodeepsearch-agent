@@ -1,7 +1,10 @@
+"""Prompt templates and current-date helpers for research agents."""
+
 from datetime import datetime
 
 
 def get_current_date():
+    """Return the current date used to anchor research prompts."""
     return datetime.now().strftime("%B %d, %Y")
 
 

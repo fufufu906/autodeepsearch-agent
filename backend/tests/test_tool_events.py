@@ -30,6 +30,7 @@ def test_record_and_drain_tool_event(tmp_path: Path) -> None:
                 "action": "create",
                 "title": "任务 7: 测试任务",
                 "tags": ["deep_research", "task_7"],
+                "content": "Authorization: Bearer secret",
             },
             "result": "笔记创建成功\nID: note_test_001",
         }
@@ -45,6 +46,8 @@ def test_record_and_drain_tool_event(tmp_path: Path) -> None:
     assert event["task_id"] == 7
     assert event["note_id"] == "note_test_001"
     assert event["step"] == 2
+    assert "content" not in event["parameters"]
+    assert "secret" not in str(event)
     assert task.note_id == "note_test_001"
     assert Path(task.note_path) == tmp_path / "note_test_001.md"
     assert tracker.drain(state, step=2) == []

@@ -1,3 +1,5 @@
+"""Shared configuration, text-cleaning, and source-formatting helpers."""
+
 from __future__ import annotations
 
 import logging
@@ -9,10 +11,12 @@ logger = logging.getLogger(__name__)
 
 
 def get_config_value(value: Any) -> str:
+    """Return a plain string from a string or enum-like value."""
     return value if isinstance(value, str) else value.value
 
 
 def strip_thinking_tokens(text: str) -> str:
+    """Remove private think blocks from user-visible model output."""
     while "<think>" in text and "</think>" in text:
         start = text.find("<think>")
         end = text.find("</think>") + len("</think>")
@@ -28,6 +32,7 @@ def deduplicate_and_format_sources(
     *,
     fetch_full_page: bool = False,
 ) -> str:
+    """Deduplicate search results and return bounded source blocks."""
     if isinstance(search_response, dict):
         sources_list = search_response.get("results", [])
     else:
@@ -52,7 +57,7 @@ def deduplicate_and_format_sources(
         if fetch_full_page:
             raw_content = source.get("raw_content")
             if raw_content is None:
-                logger.debug("raw_content missing for %s", source.get("url", ""))
+                logger.debug("raw_content missing for one search source")
                 raw_content = ""
             char_limit = max_tokens_per_source * CHARS_PER_TOKEN
             if len(raw_content) > char_limit:
@@ -66,6 +71,7 @@ def deduplicate_and_format_sources(
 
 # 包含搜索结果的 Python 字典（Dict）转换并提炼为一个结构化的 Markdown 列表字符串（str）
 def format_sources(search_results: Dict[str, Any] | None) -> str:
+    """Return a compact Markdown list of search source metadata."""
     if not search_results:
         return ""
 

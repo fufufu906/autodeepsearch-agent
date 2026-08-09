@@ -1,28 +1,34 @@
+"""Create streaming and non-streaming task summaries."""
+
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
-from typing import Tuple, Any
+from typing import Any, Tuple
 
 from hello_agents import ToolAwareSimpleAgent
 
-from src1.models import TodoItem
 from src1.config import Configuration
-from src1.utils import strip_thinking_tokens
+from src1.models import TodoItem
 from src1.service.note import build_note_guidance
 from src1.service.text_processing import strip_tool_calls
+from src1.utils import strip_thinking_tokens
 
 
 class SummarizationService:
+    """Summarize one searched task with isolated model history."""
+
     def __init__(
         self,
         summarizer_factory: Callable[[], ToolAwareSimpleAgent],
         config: Configuration,
     ) -> None:
+        """Initialize the agent factory and workflow configuration."""
         self._agent_factory = summarizer_factory
         self._config = config
 
     # “单任务情报提炼与脱水核心（Task Summarizer Engine）”
     def summarize_task(self, state: Any, task: TodoItem, context: str) -> str:
+        """Return one complete cleaned task summary."""
         prompt = self._build_prompt(state, task, context)
         agent = self._agent_factory()
 
@@ -42,6 +48,7 @@ class SummarizationService:
     def stream_task_summary(
         self, state: Any, task: TodoItem, context: str
     ) -> Tuple[Iterator[str], Callable[[], str]]:
+        """Return a visible chunk iterator and final-summary accessor."""
         prompt = self._build_prompt(state, task, context)
         remove_thinking = self._config.strip_thinking_tokens
         raw_buffer = ""

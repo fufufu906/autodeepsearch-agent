@@ -4,7 +4,6 @@ __version__ = "0.0.1"
 
 from typing import TYPE_CHECKING, Any
 
-
 __all__ = [
     "DeepResearchAgent",
     "Configuration",
@@ -15,7 +14,7 @@ __all__ = [
     "TodoItem",
 ]
 
-from src1.config import SearchAPI, Configuration
+from src1.config import Configuration, SearchAPI
 from src1.models import SummaryState, SummaryStateInput, SummaryStateOutput, TodoItem
 
 if TYPE_CHECKING:

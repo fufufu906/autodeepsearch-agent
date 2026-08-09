@@ -55,3 +55,6 @@ backend/evals/results/
 backend/data/*.sqlite3
 backend/data/*.sqlite3-shm
 backend/data/*.sqlite3-wal
+
+# --- Docker local overrides ---
+docker-compose.override.yml

@@ -21,9 +21,7 @@ def test_validate_pilot_subset_rejects_modified_formal_question() -> None:
     repository_backend = Path(__file__).resolve().parents[1]
     formal = load_dataset(repository_backend / "evals" / "dataset.jsonl")
     pilot = load_dataset(repository_backend / "evals" / "dataset.pilot.jsonl")
-    pilot[0] = pilot[0].__class__(
-        **{**pilot[0].__dict__, "question": "被修改的问题"}
-    )
+    pilot[0] = pilot[0].__class__(**{**pilot[0].__dict__, "question": "被修改的问题"})
 
     with pytest.raises(ValueError, match="not an exact formal-dataset record"):
         validate_pilot_subset(formal, pilot)
@@ -40,7 +38,5 @@ def test_find_sensitive_matches_does_not_return_secret_value(
 
     matches = find_sensitive_matches([artifact])
 
-    assert matches == [
-        {"pattern": "bearer_token", "path": artifact.as_posix()}
-    ]
+    assert matches == [{"pattern": "bearer_token", "path": artifact.as_posix()}]
     assert "very-sensitive-token-value" not in str(matches)

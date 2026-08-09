@@ -1,13 +1,15 @@
+"""Plan structured research tasks from one model response."""
+
 import json
 import logging
 import re
-from typing import List, Any, Optional
+from typing import Any, List
 
 from hello_agents import ToolAwareSimpleAgent
 
 from src1.config import Configuration
 from src1.models import TodoItem
-from src1.prompts import todo_planner_instructions, get_current_date
+from src1.prompts import get_current_date, todo_planner_instructions
 from src1.utils import strip_thinking_tokens
 
 logger = logging.getLogger(__name__)
@@ -19,13 +21,17 @@ TOOL_CALL_PATTERN = re.compile(
 
 
 class PlanningService:
+    """Convert planner model output into validated task objects."""
+
     def __init__(
         self, planner_agent: ToolAwareSimpleAgent, config: Configuration
     ) -> None:
+        """Initialize the planner agent and workflow configuration."""
         self._agent = planner_agent
         self._config = config
 
     def plan_todo_list(self, state: Any) -> List[TodoItem]:
+        """Generate and attach research tasks for the current state."""
         prompt = todo_planner_instructions.format(
             current_date=get_current_date(), research_topic=state.research_topic
         )
@@ -33,7 +39,7 @@ class PlanningService:
         response = self._agent.run(prompt)
         self._agent.clear_history()
 
-        logger.info("规划器原始输出（已截断）：%s", response[:500])
+        logger.info("Planner response received: chars=%d", len(response))
 
         tasks_payload = self._extract_tasks(response)
         todo_items: List[TodoItem] = []
@@ -51,12 +57,12 @@ class PlanningService:
 
         state.todo_items = todo_items
 
-        titles = [task.title for task in todo_items]
-        logger.info("Planned TODO items: %s", titles)
+        logger.info("Planned TODO items: count=%d", len(todo_items))
         return todo_items
 
     @staticmethod
     def create_fallback_task(state: Any) -> TodoItem:
+        """Create one deterministic task when planning returns no tasks."""
         return TodoItem(
             id=1,
             title="基础背景梳理",
@@ -96,7 +102,7 @@ class PlanningService:
         return tasks
 
     # 把中间那段参数字符串安全、准确地挖出来，并把它翻译成 Python 能够直接使用的字典（dict）格式
-    def _extract_tool_payload(self, text: str) -> Optional[dict[str, Any]]:
+    def _extract_tool_payload(self, text: str) -> dict[str, Any] | None:
         match = TOOL_CALL_PATTERN.search(text)
         if not match:
             return None
@@ -108,7 +114,10 @@ class PlanningService:
             if isinstance(payload, dict):
                 return payload
         except json.JSONDecodeError:
-            logger.warning("Failed to parse tool payload as JSON: %s", body)
+            logger.warning(
+                "Failed to parse tool payload as JSON: chars=%d",
+                len(body),
+            )
 
         parts = [segment.strip() for segment in body.split(",") if segment.strip()]
         payload: dict[str, Any] = {}
@@ -121,9 +130,8 @@ class PlanningService:
 
         return payload or None
 
-    def _extract_json_payload(self, text: str) -> Optional[dict[str, Any] | list]:
-        """尝试从文本中查找并解析 JSON 对象或数组"""
-
+    def _extract_json_payload(self, text: str) -> dict[str, Any] | list | None:
+        """Extract a JSON object or array from model text."""
         candidates: list[tuple[int, str]] = []
         for opening, closing in (("{", "}"), ("[", "]")):
             start = text.find(opening)

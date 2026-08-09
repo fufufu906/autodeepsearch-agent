@@ -23,9 +23,7 @@ def test_extract_urls_handles_markdown_and_parentheses() -> None:
 
 
 def test_canonicalize_url_applies_frozen_normalization_rules() -> None:
-    url = (
-        "HTTPS://Example.COM:443/path?z=2&utm_source=x&a=1&a=0#section"
-    )
+    url = "HTTPS://Example.COM:443/path?z=2&utm_source=x&a=1&a=0#section"
 
     assert canonicalize_url(url) == "https://example.com/path?a=0&a=1&z=2"
 

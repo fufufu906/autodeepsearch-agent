@@ -1,39 +1,48 @@
-import logging
+"""Track bounded tool-call metadata for SSE and observability."""
+
 import re
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Lock
-from typing import Any, Optional, Callable, cast
+from typing import Any, Callable, cast
 
 from src1.models import TodoItem
-
-
-logger = logging.getLogger(__name__)
+from src1.observability.logging import log_event
+from src1.security import redact_mapping, redact_sensitive_text
 
 
 @dataclass
 class ToolCallEvent:
+    """Represent one completed tool invocation."""
+
     id: int
     agent: str
     tool: str
     raw_parameters: str
     parsed_parameters: dict[str, Any]
     result: str
-    task_id: Optional[int]
-    note_id: Optional[str]
+    task_id: int | None
+    note_id: str | None
 
 
 class ToolCallTracker:
-    def __init__(self, notes_workspace: Optional[str]) -> None:
+    """Collect incremental tool events without persisting sensitive inputs."""
+
+    def __init__(self, notes_workspace: str | None) -> None:
+        """Initialize an empty thread-safe event buffer."""
         self._notes_workspace = notes_workspace
         self._events: list[ToolCallEvent] = []
         self._cursor = 0
         self._lock = Lock()
-        self._event_sink: Optional[Callable[[dict[str, Any]], None]] = None
+        self._event_sink: Callable[[dict[str, Any]], None] | None = None
+        self._metrics: Any | None = None
+
+    def set_metrics(self, metrics: Any | None) -> None:
+        """Attach process metrics after the lifespan has created them."""
+        self._metrics = metrics
 
     def record(self, payload: dict[str, Any]) -> None:
-        """记录模型工具调用情况，便于日志与前端展示。"""
-
+        """Record one model tool call for logs and frontend events."""
         agent_name = str(payload.get("agent_name") or "unknown")
         tool_name = str(payload.get("tool_name") or "unknown")
         raw_parameters = str(payload.get("raw_parameters") or "")
@@ -44,7 +53,7 @@ class ToolCallTracker:
             parsed_parameters = {}
 
         task_id = self._infer_task_id(parsed_parameters)
-        note_id: Optional[str] = None
+        note_id: str | None = None
 
         if tool_name == "note":
             raw_note_id = parsed_parameters.get("note_id")
@@ -66,13 +75,16 @@ class ToolCallTracker:
         with self._lock:
             self._events.append(event)
 
-        logger.info(
-            "Tool call recorded: agent=%s tool=%s task_id=%s note_id=%s parsed_parameters=%s",
-            agent_name,
-            tool_name,
-            task_id,
-            note_id,
-            parsed_parameters,
+        if self._metrics is not None:
+            self._metrics.observe_tool_call(tool_name, "hello_agents", "completed", 0)
+        log_event(
+            "tool_call_completed",
+            tool=tool_name,
+            provider="hello_agents",
+            status="completed",
+            duration_ms=None,
+            task_id=task_id,
+            note_id=note_id,
         )
         sink = self._event_sink
         if sink is not None:
@@ -82,9 +94,8 @@ class ToolCallTracker:
     # 把后台多线程环境中、由大模型触发的各种外部工具事件（如正在读写 NoteTool 产生的中间日志）中尚未消费的增量数据提取出来，
     # 一方面就地将新生成的 note_id 强行回填绑定到全局的图状态 state.todo_items 中，
     # 另一方面将这些增量事件打包，准备通过 SSE 无阻塞地实时推送给前端。
-    def drain(self, state: Any, *, step: Optional[int] = None) -> list[dict[str, Any]]:
-        """提取尚未消费的工具调用事件，并同步任务的 note_id。"""
-
+    def drain(self, state: Any, *, step: int | None = None) -> list[dict[str, Any]]:
+        """Drain unseen events and synchronize task note IDs."""
         with self._lock:
             if self._cursor >= len(self._events):
                 return []
@@ -105,11 +116,13 @@ class ToolCallTracker:
         return payload
 
     def reset(self) -> None:
+        """Clear all buffered and consumed tool events."""
         with self._lock:
             self._events.clear()
             self._cursor = 0
 
     def as_dicts(self) -> list[dict[str, Any]]:
+        """Return a snapshot used by idempotency helpers."""
         with self._lock:
             return [
                 {
@@ -125,7 +138,8 @@ class ToolCallTracker:
                 for event in self._events
             ]
 
-    def set_event_sink(self, sink: Optional[Callable[[dict[str, Any]], None]]) -> None:
+    def set_event_sink(self, sink: Callable[[dict[str, Any]], None] | None) -> None:
+        """Install an optional immediate event sink."""
         self._event_sink = sink
 
     def _attach_note_to_task(
@@ -141,16 +155,29 @@ class ToolCallTracker:
                     task.note_path = str(Path(self._notes_workspace) / f"{note_id}.md")
                 break
 
-    def _build_payload(
-        self, event: ToolCallEvent, step: Optional[int]
-    ) -> dict[str, Any]:
+    def _build_payload(self, event: ToolCallEvent, step: int | None) -> dict[str, Any]:
+        allowed_parameter_keys = {
+            "action",
+            "note_id",
+            "note_type",
+            "tags",
+            "task_id",
+            "title",
+        }
+        safe_parameters = redact_mapping(
+            {
+                key: value
+                for key, value in event.parsed_parameters.items()
+                if key in allowed_parameter_keys
+            }
+        )
         payload = {
             "types": "tool_call",
             "event_id": event.id,
             "agent": event.agent,
             "tool": event.tool,
-            "parameters": event.parsed_parameters,
-            "result": event.result,
+            "parameters": safe_parameters,
+            "result": redact_sensitive_text(event.result, limit=500),
             "task_id": event.task_id,
             "note_id": event.note_id,
         }
@@ -161,9 +188,8 @@ class ToolCallTracker:
             payload["step"] = step
         return payload
 
-    def _infer_task_id(self, parameters: dict[str, Any]) -> Optional[int]:
-        """尝试从工具参数推断 task_id。"""
-
+    def _infer_task_id(self, parameters: dict[str, Any]) -> int | None:
+        """Infer a task ID from bounded structured parameters."""
         if not parameters:
             return None
 
@@ -185,7 +211,7 @@ class ToolCallTracker:
                 return int(match.group(1))
         return None
 
-    def _extract_note_id(self, response: str) -> Optional[str]:
+    def _extract_note_id(self, response: str) -> str | None:
         if not response:
             return None
 

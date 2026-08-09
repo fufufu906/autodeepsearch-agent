@@ -1,5 +1,7 @@
 # Auto DeepSearch
 
+> 第6阶段已增加结构化日志、节点/工具/Token指标、错误脱敏、CORS与限流、Docker Compose 和 GitHub Actions。部署与排障请参阅 [可观测性运行手册](backend/docs/observability_runbook.md)、[部署运行手册](backend/docs/deployment_runbook.md) 和 [第6阶段验收报告](backend/docs/stage6_acceptance_report.md)。
+
 Auto DeepSearch 是一个本地运行的深度研究原型：后端使用 FastAPI、LangGraph 和 HelloAgents 编排研究流程，前端使用 Vue 3 展示任务、来源、流式摘要和最终报告。
 
 项目当前定位是可运行、可测试的工程基线，不代表生产级或企业级系统。

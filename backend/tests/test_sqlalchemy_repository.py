@@ -69,9 +69,7 @@ def test_legacy_sqlite_migration_preserves_rows(tmp_path) -> None:
         topic = connection.execute(
             "SELECT topic FROM research_runs WHERE run_id = 'legacy-run'"
         ).fetchone()
-        foreign_key_errors = connection.execute(
-            "PRAGMA foreign_key_check"
-        ).fetchall()
+        foreign_key_errors = connection.execute("PRAGMA foreign_key_check").fetchall()
 
     assert revision == ("c4a8f21d6e03",)
     assert topic == ("Legacy topic",)
@@ -238,9 +236,7 @@ async def _assert_checkpoint_tables_remain() -> None:
         async with engine.connect() as connection:
             table_names = set(
                 await connection.run_sync(
-                    lambda sync_connection: inspect(
-                        sync_connection
-                    ).get_table_names()
+                    lambda sync_connection: inspect(sync_connection).get_table_names()
                 )
             )
     finally:

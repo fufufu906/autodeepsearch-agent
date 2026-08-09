@@ -15,9 +15,10 @@ def test_relative_repository_path_resolves_from_backend() -> None:
         sqlite_repository_path="./data/test-research.sqlite3",
     )
 
-    assert config.resolved_sqlite_repository_path() == (
-        BACKEND_DIR / "data" / "test-research.sqlite3"
-    ).resolve()
+    assert (
+        config.resolved_sqlite_repository_path()
+        == (BACKEND_DIR / "data" / "test-research.sqlite3").resolve()
+    )
 
 
 @pytest.mark.asyncio

@@ -8,6 +8,7 @@ from src1.runtime.concurrency import (
     RunResources,
 )
 from src1.runtime.metrics import RuntimeMetrics
+from src1.runtime.rate_limit import InProcessRateLimiter, RateLimitMiddleware
 from src1.runtime.retry_policy import (
     is_transient_database_error,
     is_transient_error,
@@ -38,6 +39,8 @@ __all__ = [
     "RunAlreadyActiveError",
     "RunManager",
     "RuntimeMetrics",
+    "InProcessRateLimiter",
+    "RateLimitMiddleware",
     "RunResources",
     "RunResourcesNotFoundError",
     "RuntimeShuttingDownError",

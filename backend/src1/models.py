@@ -90,6 +90,7 @@ class SummaryState(TypedDict, total=False):
 
     run_id: str
     thread_id: str
+    trace_id: str
     run_status: RunStatus
     current_phase: CurrentPhase
     research_topic: str

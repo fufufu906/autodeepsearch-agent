@@ -124,4 +124,3 @@ def test_aggregate_empty_batch_returns_null_rates() -> None:
     assert summary["average_duration_seconds"] is None
     assert summary["p95_duration_seconds"] is None
     assert summary["accessible_source_ratio"] is None
-

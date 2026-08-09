@@ -63,13 +63,9 @@ def successful_events(completed: int = 4, task_count: int = 5) -> list[dict]:
     ]
     events: list[dict] = [{"types": "todo_list", "tasks": tasks}]
     for index in range(1, completed + 1):
-        events.append(
-            {"types": "task_status", "task_id": index, "status": "completed"}
-        )
+        events.append({"types": "task_status", "task_id": index, "status": "completed"})
     for index in range(completed + 1, task_count + 1):
-        events.append(
-            {"types": "task_status", "task_id": index, "status": "skipped"}
-        )
+        events.append({"types": "task_status", "task_id": index, "status": "skipped"})
     events.extend(
         [
             {

@@ -28,6 +28,31 @@ NEW_STATUS_CHECK = (
 
 def upgrade() -> None:
     """Add cancellation fields and permit the cancelled terminal state."""
+    if op.get_bind().dialect.name == "postgresql":
+        op.drop_constraint(
+            op.f("ck_research_runs_valid_status"),
+            "research_runs",
+            type_="check",
+        )
+        op.add_column(
+            "research_runs",
+            sa.Column("status_reason", sa.String(64), nullable=True),
+        )
+        op.add_column(
+            "research_runs",
+            sa.Column("cancel_requested_at", sa.DateTime(timezone=True), nullable=True),
+        )
+        op.add_column(
+            "research_runs",
+            sa.Column("cancelled_at", sa.DateTime(timezone=True), nullable=True),
+        )
+        op.create_check_constraint(
+            op.f("ck_research_runs_valid_status"),
+            "research_runs",
+            NEW_STATUS_CHECK,
+        )
+        return
+
     with op.batch_alter_table("research_runs", recreate="always") as batch_op:
         batch_op.drop_constraint("valid_status", type_="check")
         batch_op.add_column(sa.Column("status_reason", sa.String(64), nullable=True))
@@ -43,6 +68,22 @@ def upgrade() -> None:
 def downgrade() -> None:
     """Remove cancellation fields after mapping cancelled rows to failed."""
     op.execute("UPDATE research_runs SET status = 'failed' WHERE status = 'cancelled'")
+    if op.get_bind().dialect.name == "postgresql":
+        op.drop_constraint(
+            op.f("ck_research_runs_valid_status"),
+            "research_runs",
+            type_="check",
+        )
+        op.drop_column("research_runs", "cancelled_at")
+        op.drop_column("research_runs", "cancel_requested_at")
+        op.drop_column("research_runs", "status_reason")
+        op.create_check_constraint(
+            op.f("ck_research_runs_valid_status"),
+            "research_runs",
+            OLD_STATUS_CHECK,
+        )
+        return
+
     with op.batch_alter_table("research_runs", recreate="always") as batch_op:
         batch_op.drop_constraint("valid_status", type_="check")
         batch_op.drop_column("cancelled_at")

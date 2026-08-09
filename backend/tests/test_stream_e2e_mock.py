@@ -211,6 +211,21 @@ def test_mock_full_research_event_chain(
     assert "values" not in history_response.text
     assert "raw_context" not in history_response.text
 
+    metrics = mock_stream_client.get("/metrics/runtime").json()
+    assert metrics["node_duration_seconds"]["planner|completed"]["count"] == 1
+    assert (
+        metrics["tool_call_duration_seconds"]["web_search|duckduckgo|completed"][
+            "count"
+        ]
+        == 1
+    )
+    usage_response = mock_stream_client.get(f"/research/runs/{run_id}/metrics")
+    assert usage_response.status_code == 200
+    usage = usage_response.json()
+    assert usage["estimated_tokens"] > 0
+    assert usage["total_tokens"] == 0
+    assert usage["usage_sources"] == ["estimated"]
+
     terminal_resume = mock_stream_client.post(
         f"/research/runs/{run_id}/resume/stream",
     )

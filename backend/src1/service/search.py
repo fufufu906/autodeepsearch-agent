@@ -1,10 +1,13 @@
+"""Dispatch web search and build bounded research context."""
+
 import logging
-from typing import Tuple, Any, Optional
+from typing import Any, Tuple
 
 from hello_agents import SearchTool
 
 from src1.config import Configuration
-from src1.utils import get_config_value, format_sources, deduplicate_and_format_sources
+from src1.security import redact_sensitive_text
+from src1.utils import deduplicate_and_format_sources, format_sources, get_config_value
 
 logger = logging.getLogger(__name__)
 MAX_RESULTS = 5
@@ -24,7 +27,8 @@ def dispatch_search(
     query: str,
     config: Configuration,
     loop_count: int,
-) -> Tuple[dict[str, Any] | None, list[str], Optional[str], str]:
+) -> Tuple[dict[str, Any] | None, list[str], str | None, str]:
+    """Execute the configured search backend and normalize its response."""
     search_api = get_config_value(config.search_api)
 
     try:
@@ -42,9 +46,7 @@ def dispatch_search(
     except Exception as e:
         if _is_empty_search_error(e):
             notice = f"{search_api} 搜索未返回结果，将跳过该任务。"
-            logger.info(
-                "Search returned no results: backend=%s query=%s", search_api, query
-            )
+            logger.info("Search returned no results: backend=%s", search_api)
             empty_payload: dict[str, Any] = {
                 "results": [],
                 "backend": search_api,
@@ -53,12 +55,16 @@ def dispatch_search(
             }
             return empty_payload, [notice], None, search_api
 
-        logger.exception("搜索工具失败：%s", e)
+        logger.error("搜索工具失败：%s", redact_sensitive_text(e))
         raise
 
     if isinstance(raw_response, str):
         notices = [raw_response]
-        logger.warning("搜索后端 %s 返回文本通知：%s", search_api, raw_response)
+        logger.warning(
+            "搜索后端 %s 返回文本通知：%s",
+            search_api,
+            redact_sensitive_text(raw_response),
+        )
         payload: dict[str, Any] = {
             "results": [],
             "backend": search_api,
@@ -75,7 +81,11 @@ def dispatch_search(
 
     if notices:
         for notice in notices:
-            logger.info("Search notice (%s): %s", backend_label, notice)
+            logger.info(
+                "Search notice (%s): %s",
+                backend_label,
+                redact_sensitive_text(notice),
+            )
 
     logger.info(
         "Search backend=%s resolved_backend=%s answer=%s results=%s",
@@ -90,9 +100,10 @@ def dispatch_search(
 
 def prepare_research_context(
     search_result: dict[str, Any] | None,
-    answer_text: Optional[str],
+    answer_text: str | None,
     config: Configuration,
 ) -> Tuple[str, str]:
+    """Build source display text and a bounded deduplicated context."""
     sources_summary = format_sources(search_result)
     context = deduplicate_and_format_sources(
         search_result or {"results": []},

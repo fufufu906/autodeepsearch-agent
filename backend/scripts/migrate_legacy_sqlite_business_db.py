@@ -81,9 +81,9 @@ def _row_counts(connection: sqlite3.Connection, schema: str) -> dict[str, int]:
     """Count every business table in an attached SQLite schema."""
     return {
         table: int(
-            connection.execute(
-                f'SELECT COUNT(*) FROM "{schema}"."{table}"'
-            ).fetchone()[0]
+            connection.execute(f'SELECT COUNT(*) FROM "{schema}"."{table}"').fetchone()[
+                0
+            ]
         )
         for table in BUSINESS_TABLES
     }
@@ -169,9 +169,7 @@ def migrate(source: Path, backup: Path) -> dict[str, int]:
                     "Row-count validation failed: "
                     f"source={source_counts}, destination={destination_counts}"
                 )
-            foreign_key_errors = migrated.execute(
-                "PRAGMA foreign_key_check"
-            ).fetchall()
+            foreign_key_errors = migrated.execute("PRAGMA foreign_key_check").fetchall()
             if foreign_key_errors:
                 raise RuntimeError(
                     f"Foreign-key validation failed: {foreign_key_errors}"

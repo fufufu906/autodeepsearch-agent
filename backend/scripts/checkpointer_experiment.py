@@ -56,9 +56,7 @@ def serialize_snapshot(snapshot: Any) -> dict[str, Any]:
     todo_items = values.get("todo_items") or []
     checkpoint_id = None
     if snapshot.config:
-        checkpoint_id = snapshot.config.get("configurable", {}).get(
-            "checkpoint_id"
-        )
+        checkpoint_id = snapshot.config.get("configurable", {}).get("checkpoint_id")
     return {
         "values": {
             "input_text": values.get("input_text"),
@@ -100,9 +98,7 @@ async def write_checkpoint(
         ],
     }
 
-    async with AsyncSqliteSaver.from_conn_string(
-        str(database_path)
-    ) as checkpointer:
+    async with AsyncSqliteSaver.from_conn_string(str(database_path)) as checkpointer:
         graph = build_graph(checkpointer)
         result = await graph.ainvoke(
             initial_state,
@@ -115,14 +111,10 @@ async def write_checkpoint(
         "database": str(database_path.resolve()),
         "thread_id": thread_id,
         "invocation_count": result.get("invocation_count"),
-        "todo_item_type": (
-            type(todo_items[0]).__name__ if todo_items else None
-        ),
+        "todo_item_type": (type(todo_items[0]).__name__ if todo_items else None),
         "todo_item_count": len(todo_items),
     }
-    sys.stdout.write(
-        json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
-    )
+    sys.stdout.write(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
 
 
 async def read_checkpoint(
@@ -134,53 +126,38 @@ async def read_checkpoint(
 ) -> None:
     """Read the latest state and history without invoking the graph."""
     if not database_path.is_file():
-        raise FileNotFoundError(
-            f"checkpoint database does not exist: {database_path}"
-        )
+        raise FileNotFoundError(f"checkpoint database does not exist: {database_path}")
 
-    async with AsyncSqliteSaver.from_conn_string(
-        str(database_path)
-    ) as checkpointer:
+    async with AsyncSqliteSaver.from_conn_string(str(database_path)) as checkpointer:
         graph = build_graph(checkpointer)
         config = graph_config(thread_id)
         snapshot = await graph.aget_state(config)
-        history = [
-            item async for item in graph.aget_state_history(config)
-        ]
+        history = [item async for item in graph.aget_state_history(config)]
 
     values = snapshot.values or {}
     if expect_empty:
         if values:
-            raise AssertionError(
-                f"expected empty thread, got: {values}"
-            )
+            raise AssertionError(f"expected empty thread, got: {values}")
     else:
         if not values:
-            raise AssertionError(
-                f"thread has no saved state: {thread_id}"
-            )
+            raise AssertionError(f"thread has no saved state: {thread_id}")
 
         todo_items = values.get("todo_items") or []
         if not todo_items:
             raise AssertionError("TodoItem was not restored")
         if not isinstance(todo_items[0], TodoItem):
             raise AssertionError(
-                "TodoItem type was not preserved: "
-                f"{type(todo_items[0]).__name__}"
+                f"TodoItem type was not preserved: {type(todo_items[0]).__name__}"
             )
         if (
             expected_invocation_count is not None
-            and values.get("invocation_count")
-            != expected_invocation_count
+            and values.get("invocation_count") != expected_invocation_count
         ):
             raise AssertionError(
-                "unexpected invocation count: "
-                f"{values.get('invocation_count')}"
+                f"unexpected invocation count: {values.get('invocation_count')}"
             )
         if len(history) < 2:
-            raise AssertionError(
-                "checkpoint history is unexpectedly short"
-            )
+            raise AssertionError("checkpoint history is unexpectedly short")
 
     payload = {
         "operation": "read",
@@ -189,9 +166,7 @@ async def read_checkpoint(
         "expect_empty": expect_empty,
         "history_count": len(history),
         "latest": serialize_snapshot(snapshot),
-        "history": [
-            serialize_snapshot(item) for item in history
-        ],
+        "history": [serialize_snapshot(item) for item in history],
     }
     sys.stdout.write(
         json.dumps(
@@ -208,8 +183,7 @@ def build_parser() -> argparse.ArgumentParser:
     """Build the experiment command line."""
     parser = argparse.ArgumentParser(
         description=(
-            "Verify LangGraph SQLite persistence "
-            "across independent Python processes."
+            "Verify LangGraph SQLite persistence across independent Python processes."
         )
     )
     parser.add_argument(

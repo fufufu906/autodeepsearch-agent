@@ -1,8 +1,10 @@
+"""Provide the small Tenacity-compatible retry subset used by this project."""
+
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
-import time
 from typing import Any, TypeVar
 
 F = TypeVar("F", bound=Callable[..., Any])
@@ -41,18 +43,21 @@ class _RetryState:
 
 
 def stop_after_attempt(attempts: int) -> _StopAfterAttempt:
+    """Return a fixed attempt-limit policy."""
     return _StopAfterAttempt(attempts=attempts)
 
 
 def wait_exponential(
     *, multiplier: float = 1.0, min: float = 0.0, max: float | None = None
 ) -> _WaitExponential:
+    """Return bounded exponential wait parameters."""
     return _WaitExponential(multiplier=multiplier, min=min, max=max)
 
 
 def retry_if_exception_type(
     *exception_types: type[BaseException] | tuple[type[BaseException], ...],
 ) -> _RetryIfExceptionType:
+    """Return a retry predicate for selected exception classes."""
     flattened: list[type[BaseException]] = []
     for item in exception_types:
         if isinstance(item, tuple):
@@ -69,6 +74,8 @@ def retry(
     retry: _RetryIfExceptionType | None = None,
     before_sleep: Callable[[Any], Any] | None = None,
 ):
+    """Decorate a synchronous callable with the compatibility policy."""
+
     def decorator(func: F) -> F:
         def wrapper(*args: Any, **kwargs: Any):
             last_exc: BaseException | None = None

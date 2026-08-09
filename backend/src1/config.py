@@ -14,6 +14,7 @@ load_dotenv(ENV_FILE, override=False)
 
 LLMProvider = Literal["ollama", "lmstudio", "custom"]
 CheckpointBackend = Literal["sqlite", "postgres"]
+LogFormat = Literal["console", "json"]
 
 
 class SearchAPI(Enum):
@@ -237,6 +238,32 @@ class Configuration(BaseModel):
         title="Auto-create Business Schema",
         description="Development/test-only SQLAlchemy schema bootstrap",
     )
+    log_format: LogFormat = Field(
+        default="console",
+        title="Log Format",
+        description="Human-readable console or structured JSON logs",
+    )
+    log_level: str = Field(default="INFO", title="Log Level")
+    enable_token_estimation: bool = Field(
+        default=True,
+        title="Enable Token Estimation",
+    )
+    model_pricing_config: str = Field(
+        default="./config/model_pricing.json",
+        title="Model Pricing Configuration",
+    )
+    cors_allowed_origins: str = Field(
+        default="http://localhost:3000,http://localhost:5173",
+        title="CORS Allowed Origins",
+    )
+    cors_allow_credentials: bool = Field(
+        default=False,
+        title="CORS Allow Credentials",
+    )
+    rate_limit_enabled: bool = Field(default=False, title="Rate Limit Enabled")
+    rate_limit_requests: int = Field(default=60, ge=1, le=100_000)
+    rate_limit_research_requests: int = Field(default=5, ge=1, le=10_000)
+    rate_limit_window_seconds: int = Field(default=60, ge=1, le=86_400)
 
     @field_validator("llm_provider", mode="before")
     @classmethod
@@ -249,6 +276,28 @@ class Configuration(BaseModel):
     def normalize_checkpoint_backend(cls, value: Any) -> str:
         """Normalize the checkpoint backend before validation."""
         return str(value).strip().lower()
+
+    @field_validator("log_format", mode="before")
+    @classmethod
+    def normalize_log_format(cls, value: Any) -> str:
+        """Normalize the selected log encoding."""
+        return str(value).strip().lower()
+
+    @field_validator("log_level", mode="before")
+    @classmethod
+    def normalize_log_level(cls, value: Any) -> str:
+        """Accept only standard bounded log levels."""
+        normalized = str(value).strip().upper()
+        if normalized not in {
+            "TRACE",
+            "DEBUG",
+            "INFO",
+            "WARNING",
+            "ERROR",
+            "CRITICAL",
+        }:
+            raise ValueError("LOG_LEVEL is not supported")
+        return normalized
 
     @field_validator("sqlite_checkpoint_path", "sqlite_repository_path")
     @classmethod
@@ -324,6 +373,9 @@ class Configuration(BaseModel):
         if self.retry_max_delay_seconds < self.retry_base_delay_seconds:
             errors.append("RETRY_MAX_DELAY_SECONDS不能小于RETRY_BASE_DELAY_SECONDS")
 
+        if self.cors_allow_credentials and "*" in self.resolved_cors_origins():
+            errors.append("CORS_ALLOW_CREDENTIALS=true cannot use a wildcard origin")
+
         if errors:
             raise ValueError("；".join(errors))
 
@@ -381,3 +433,20 @@ class Configuration(BaseModel):
         if path.is_absolute():
             return path.resolve()
         return (BACKEND_DIR / path).resolve()
+
+    def resolved_model_pricing_path(self) -> Path:
+        """Resolve the optional pricing table relative to the backend."""
+        path = Path(self.model_pricing_config).expanduser()
+        if path.is_absolute():
+            return path.resolve()
+        return (BACKEND_DIR / path).resolve()
+
+    def resolved_cors_origins(self) -> list[str]:
+        """Return deduplicated exact CORS origins."""
+        return list(
+            dict.fromkeys(
+                origin.strip()
+                for origin in self.cors_allowed_origins.split(",")
+                if origin.strip()
+            )
+        )

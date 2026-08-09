@@ -5,10 +5,14 @@ on:
     paths:
       - "backend/**"
       - ".github/workflows/backend-ci.yml"
+      - "docker-compose.yml"
+      - ".pre-commit-config.yaml"
   pull_request:
     paths:
       - "backend/**"
       - ".github/workflows/backend-ci.yml"
+      - "docker-compose.yml"
+      - ".pre-commit-config.yaml"
 
 permissions:
   contents: read
@@ -24,6 +28,24 @@ jobs:
     defaults:
       run:
         working-directory: backend
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: autodeepsearch_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d autodeepsearch_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      POSTGRES_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/autodeepsearch_ci
+      BUSINESS_TEST_DATABASE_URL: postgresql+psycopg://postgres:postgres@127.0.0.1:5432/autodeepsearch_ci
+      MIGRATION_TEST_DATABASE_URL: postgresql+psycopg://postgres:postgres@127.0.0.1:5432/autodeepsearch_ci
 
     steps:
       - name: Check out repository
@@ -40,8 +62,32 @@ jobs:
       - name: Install locked dependencies
         run: uv sync --locked --group dev
 
-      - name: Lint tests
-        run: uv run ruff check tests
+      - name: Lint source and tests
+        run: uv run ruff check src1 tests scripts alembic
+
+      - name: Verify formatting
+        run: uv run ruff format --check src1 tests scripts alembic
+
+      - name: Initialize business schema
+        run: uv run alembic upgrade head
 
       - name: Run tests with coverage gate
         run: uv run pytest --cov=src1 --cov-report=term-missing
+
+      - name: Verify Alembic round trip
+        run: |
+          uv run alembic upgrade head
+          uv run alembic downgrade -1
+          uv run alembic upgrade head
+
+  image:
+    name: backend-image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Build backend image
+        run: docker build --tag autodeepsearch-backend:ci ./backend

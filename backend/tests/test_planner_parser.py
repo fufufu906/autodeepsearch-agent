@@ -231,9 +231,7 @@ def test_extract_tool_payload_returns_none_without_marker() -> None:
 
 
 def test_plan_todo_list_uses_defaults_for_empty_fields() -> None:
-    agent = RecordingPlannerAgent(
-        '[{"title":null,"intent":null,"query":"   "}]'
-    )
+    agent = RecordingPlannerAgent('[{"title":null,"intent":null,"query":"   "}]')
     service = PlanningService(
         planner_agent=agent,  # type: ignore[arg-type]
         config=SimpleNamespace(strip_thinking_tokens=True),  # type: ignore[arg-type]
