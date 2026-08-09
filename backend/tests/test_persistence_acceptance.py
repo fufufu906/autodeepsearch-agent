@@ -71,6 +71,9 @@ class FixedReporter:
     def build_fallback_report(self, _state, exc):
         return f"# Degraded\n\n{exc}"
 
+    def build_diagnostic_report(self, _state):
+        return "# Diagnostic only\n\nNo task completed."
+
 
 class IndexedNoteTool:
     def __init__(self) -> None:
@@ -82,9 +85,7 @@ class IndexedNoteTool:
         if payload["action"] == "create":
             self.create_calls += 1
             note_id = "stable-note"
-            self.notes_index["notes"].append(
-                {"id": note_id, "title": payload["title"]}
-            )
+            self.notes_index["notes"].append({"id": note_id, "title": payload["title"]})
             return f"ID: {note_id}"
         self.update_calls += 1
         return f"updated: {payload['note_id']}"
@@ -186,12 +187,8 @@ def test_planner_checkpoint_recovers_in_second_process(tmp_path) -> None:
             env=environment,
         )
 
-    interrupted = json.loads(
-        (tmp_path / "interrupt.json").read_text(encoding="utf-8")
-    )
-    resumed = json.loads(
-        (tmp_path / "resume.json").read_text(encoding="utf-8")
-    )
+    interrupted = json.loads((tmp_path / "interrupt.json").read_text(encoding="utf-8"))
+    resumed = json.loads((tmp_path / "resume.json").read_text(encoding="utf-8"))
     assert interrupted["status"] == "researching"
     assert interrupted["task_count"] == 1
     assert interrupted["next"] == ["search_task"]
@@ -264,6 +261,8 @@ async def test_parallel_failure_preserves_successful_subtasks(
         )
         final = await create_and_invoke(agent, repository, "parallel-failure")
         records = await repository.get_subtasks("parallel-failure")
+        run = await repository.get_run("parallel-failure")
+        report = await repository.get_report("parallel-failure")
 
     assert {task.id: task.status for task in final["todo_items"]} == {
         1: "completed",
@@ -275,6 +274,39 @@ async def test_parallel_failure_preserves_successful_subtasks(
         2: "error",
         3: "completed",
     }
+    assert final["report_degraded"] is True
+    assert run is not None and run.status == "completed"
+    assert report is not None and report.degraded is True
+
+
+@pytest.mark.asyncio
+async def test_all_failed_subtasks_save_diagnostic_and_fail_run(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(agent_module, "dispatch_search", fixed_search)
+    config = make_config(tmp_path)
+    async with (
+        open_checkpointer(config) as checkpointer,
+        open_repository(config.resolved_sqlite_repository_path()) as repository,
+    ):
+        agent = build_agent(
+            config,
+            checkpointer,
+            repository,
+            task_count=2,
+            summarizer=FixedSummarizer(fail_task_ids={1, 2}),
+        )
+        final = await create_and_invoke(agent, repository, "all-failed")
+        run = await repository.get_run("all-failed")
+        report = await repository.get_report("all-failed")
+
+    assert final["run_status"] == "failed"
+    assert final["report_degraded"] is True
+    assert run is not None and run.status == "failed"
+    assert run.status_reason == "all_tasks_failed"
+    assert report is not None and report.degraded is True
+    assert "Diagnostic only" in report.markdown
 
 
 @pytest.mark.asyncio
@@ -427,6 +459,7 @@ async def test_sse_cancellation_marks_recoverable_run_interrupted(
 
     assert run is not None
     assert run.status == "interrupted"
+    assert run.status_reason == "sse_disconnect"
 
 
 @pytest.mark.asyncio

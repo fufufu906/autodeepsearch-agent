@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterable
 from datetime import datetime, timezone
 from typing import Any, Protocol
@@ -126,6 +127,15 @@ class ResearchRepository(Protocol):
         self, *, run_id: str, markdown: str, degraded: bool
     ) -> bool: ...
 
+    async def finalize_run_with_report(
+        self,
+        *,
+        run_id: str,
+        markdown: str,
+        degraded: bool,
+        status: str,
+    ) -> bool: ...
+
     async def rebuild_projection_from_state(
         self,
         *,
@@ -194,6 +204,10 @@ class SQLAlchemyResearchRepository:
             raise ValueError(f"Unsupported business database dialect: {dialect_name}")
         self._sessions = sessions
         self._dialect_name = dialect_name
+        # PostgreSQL uses row locks; SQLite ignores SELECT FOR UPDATE. This
+        # process-local lock preserves the same cancellation/completion winner
+        # semantics in the frozen single-worker SQLite stage.
+        self._terminal_lock = asyncio.Lock()
 
     def _insert(self, model):
         """Return the dialect-specific insert supporting ON CONFLICT."""
@@ -259,35 +273,37 @@ class SQLAlchemyResearchRepository:
 
     async def request_cancel(self, run_id: str) -> bool:
         """Persist a user cancellation request exactly once."""
-        async with self._sessions.begin() as session:
-            run = await self._locked_run(session, run_id)
-            if run.status == "cancelled" or run.cancel_requested_at is not None:
-                return False
-            if run.status in {"completed", "failed"}:
-                raise ValueError(f"Research run is already terminal: {run.status}")
-            run.cancel_requested_at = _utc_now()
-            run.status_reason = "user_cancelled"
-            run.updated_at = _utc_now()
-            return True
+        async with self._terminal_lock:
+            async with self._sessions.begin() as session:
+                run = await self._locked_run(session, run_id)
+                if run.status == "cancelled" or run.cancel_requested_at is not None:
+                    return False
+                if run.status in {"completed", "failed"}:
+                    raise ValueError(f"Research run is already terminal: {run.status}")
+                run.cancel_requested_at = _utc_now()
+                run.status_reason = "user_cancelled"
+                run.updated_at = _utc_now()
+                return True
 
     async def mark_cancelled(self, run_id: str) -> None:
         """Move a requested run to the cancelled terminal state idempotently."""
-        async with self._sessions.begin() as session:
-            run = await self._locked_run(session, run_id)
-            if run.status == "cancelled":
-                return
-            if run.status in {"completed", "failed"}:
-                raise ValueError(f"Research run is already terminal: {run.status}")
-            now = _utc_now()
-            run.cancel_requested_at = run.cancel_requested_at or now
-            run.cancelled_at = now
-            run.status = "cancelled"
-            run.status_reason = "user_cancelled"
-            run.error = None
-            run.updated_at = now
-            report = await session.get(ResearchReport, run_id)
-            if report is not None:
-                await session.delete(report)
+        async with self._terminal_lock:
+            async with self._sessions.begin() as session:
+                run = await self._locked_run(session, run_id)
+                if run.status == "cancelled":
+                    return
+                if run.status in {"completed", "failed"}:
+                    raise ValueError(f"Research run is already terminal: {run.status}")
+                now = _utc_now()
+                run.cancel_requested_at = run.cancel_requested_at or now
+                run.cancelled_at = now
+                run.status = "cancelled"
+                run.status_reason = "user_cancelled"
+                run.error = None
+                run.updated_at = now
+                report = await session.get(ResearchReport, run_id)
+                if report is not None:
+                    await session.delete(report)
 
     async def is_cancel_requested(self, run_id: str) -> bool:
         """Return whether cancellation was requested or completed."""
@@ -300,22 +316,41 @@ class SQLAlchemyResearchRepository:
     async def complete_run_with_report(
         self, *, run_id: str, markdown: str, degraded: bool
     ) -> bool:
-        """Atomically publish a report unless cancellation won the race."""
-        async with self._sessions.begin() as session:
-            run = await self._locked_run(session, run_id)
-            if run.status == "cancelled" or run.cancel_requested_at is not None:
-                return False
-            if run.status == "failed":
-                raise ValueError("Cannot complete a failed research run")
-            await self._upsert_report_in_session(
-                session, run_id=run_id, markdown=markdown, degraded=degraded
-            )
-            run.status = "completed"
-            run.current_phase = "completed"
-            run.error = None
-            run.status_reason = None
-            run.updated_at = _utc_now()
-            return True
+        """Atomically publish one successful report."""
+        return await self.finalize_run_with_report(
+            run_id=run_id,
+            markdown=markdown,
+            degraded=degraded,
+            status="completed",
+        )
+
+    async def finalize_run_with_report(
+        self,
+        *,
+        run_id: str,
+        markdown: str,
+        degraded: bool,
+        status: str,
+    ) -> bool:
+        """Atomically persist a successful or diagnostic terminal report."""
+        if status not in {"completed", "failed"}:
+            raise ValueError(f"Invalid report terminal status: {status}")
+        async with self._terminal_lock:
+            async with self._sessions.begin() as session:
+                run = await self._locked_run(session, run_id)
+                if run.status == "cancelled" or run.cancel_requested_at is not None:
+                    return False
+                if run.status == "failed" and status != "failed":
+                    raise ValueError("Cannot complete a failed research run")
+                await self._upsert_report_in_session(
+                    session, run_id=run_id, markdown=markdown, degraded=degraded
+                )
+                run.status = status
+                run.current_phase = "completed"
+                run.error = None
+                run.status_reason = "all_tasks_failed" if status == "failed" else None
+                run.updated_at = _utc_now()
+                return True
 
     @staticmethod
     async def _locked_run(session: AsyncSession, run_id: str) -> ResearchRun:
@@ -561,7 +596,7 @@ class SQLAlchemyResearchRepository:
                 )
 
             report = str(state.get("report") or "")
-            if report and checkpoint_status == "completed":
+            if report and checkpoint_status in {"completed", "failed"}:
                 await self._upsert_report_in_session(
                     session,
                     run_id=run_id,

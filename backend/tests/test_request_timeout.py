@@ -218,6 +218,7 @@ def test_non_stream_timeout_returns_504_and_is_recoverable(tmp_path) -> None:
         assert runs[0]["error"].startswith("request_timeout:")
         assert run_id not in app.state.active_run_ids
         assert app.state.run_manager._runs == {}
+        assert client.get("/metrics/runtime").json()["request_timeout_total"] == 1
 
 
 def test_non_stream_timeout_without_checkpoint_is_failed(tmp_path) -> None:

@@ -95,6 +95,42 @@ async def test_atomic_completion_wins_before_late_cancel(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_cancel_and_completion_race_has_one_legal_terminal_state(
+    tmp_path,
+) -> None:
+    run_id = str(uuid4())
+    async with open_repository(tmp_path / "research.sqlite3") as repository:
+        await repository.create_run(run_id=run_id, thread_id=run_id, topic="race")
+
+        completion, cancellation = await asyncio.gather(
+            repository.finalize_run_with_report(
+                run_id=run_id,
+                markdown="# raced report",
+                degraded=False,
+                status="completed",
+            ),
+            repository.request_cancel(run_id),
+            return_exceptions=True,
+        )
+        if cancellation is True:
+            await repository.mark_cancelled(run_id)
+
+        run = await repository.get_run(run_id)
+        report = await repository.get_report(run_id)
+
+    assert run is not None
+    assert run.status in {"completed", "cancelled"}
+    if run.status == "completed":
+        assert completion is True
+        assert report is not None
+        assert run.cancel_requested_at is None
+    else:
+        assert cancellation is True
+        assert report is None
+        assert run.cancelled_at is not None
+
+
+@pytest.mark.asyncio
 async def test_run_manager_cancels_owner_and_signals_resources() -> None:
     manager = RunManager()
     resources = await manager.register("active-run", task_limit=1)
@@ -210,11 +246,14 @@ def test_cancel_api_stops_an_active_request_and_releases_resources(tmp_path) -> 
             time.sleep(0.01)
         assert run_id is not None
 
+        cancel_started = time.perf_counter()
         cancelled = client.post(f"/research/runs/{run_id}/cancel")
+        cancel_elapsed = time.perf_counter() - cancel_started
         original = request.result(timeout=5)
         persisted = client.get(f"/research/runs/{run_id}").json()
 
         assert cancelled.status_code == 202
+        assert cancel_elapsed < 2
         assert original.status_code == 409
         assert original.json()["detail"]["code"] == "user_cancelled"
         assert persisted["status"] == "cancelled"
@@ -223,3 +262,7 @@ def test_cancel_api_stops_an_active_request_and_releases_resources(tmp_path) -> 
         assert persisted["report_available"] is False
         assert run_id not in app.state.active_run_ids
         assert app.state.run_manager._runs == {}
+        metrics = client.get("/metrics/runtime").json()
+        assert metrics["cancel_requested_total"] == 1
+        assert metrics["cancel_completed_total"] == 1
+        assert metrics["active_runs"] == 0

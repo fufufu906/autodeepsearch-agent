@@ -1,19 +1,21 @@
-
 from __future__ import annotations
 
 import json
 
 from src1.models import TodoItem
-#在系统运行过程中，根据子任务（TodoItem）的状态，动态地为大模型（Agent）
-# 生成一段包含“可读、可执行 JSON 指令”的协作行为指南。这完美对应了你项目描述里的核心贡献二——“外部化长时记忆管理”
-def build_note_guidance(task: TodoItem)-> str:
 
+
+# 在系统运行过程中，根据子任务（TodoItem）的状态，动态地为大模型（Agent）
+# 生成一段包含“可读、可执行 JSON 指令”的协作行为指南。这完美对应了你项目描述里的核心贡献二——“外部化长时记忆管理”
+def build_note_guidance(task: TodoItem) -> str:
     tags_list = ["deep_research", f"task_{task.id}"]
     tags_literal = json.dumps(tags_list, ensure_ascii=False)
 
     if task.note_id:
-        read_payload = json.dumps({"action": "read", "note_id": task.note_id}, ensure_ascii=False)
-        update_payload= json.dumps(
+        read_payload = json.dumps(
+            {"action": "read", "note_id": task.note_id}, ensure_ascii=False
+        )
+        update_payload = json.dumps(
             {
                 "action": "update",
                 "note_id": task.note_id,
@@ -54,6 +56,3 @@ def build_note_guidance(task: TodoItem)-> str:
         "- 创建成功后记录返回的 note_id，并在后续所有更新中复用。\n"
         "- 同步笔记后，再输出面向用户的总结。\n"
     )
-
-
-

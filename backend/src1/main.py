@@ -33,9 +33,11 @@ from src1.persistence import (
 )
 from src1.persistence.reconciliation import ProjectionReconciler
 from src1.runtime import (
+    BlockingExecutor,
     ConcurrencyController,
     ResearchRequestTimeout,
     RunManager,
+    RuntimeMetrics,
     create_deadline,
     iterate_until_deadline,
     wait_until_deadline,
@@ -368,17 +370,23 @@ def create_app() -> FastAPI:
             open_checkpointer(config) as checkpointer,
             open_repository(config) as repository,
         ):
+            runtime_metrics = RuntimeMetrics()
             concurrency_controller = ConcurrencyController(
                 global_search_limit=config.global_search_concurrency,
                 global_llm_limit=config.global_llm_concurrency,
                 acquire_timeout_seconds=(config.resource_acquire_timeout_seconds),
+                metrics=runtime_metrics,
             )
-            run_manager = RunManager()
+            run_manager = RunManager(metrics=runtime_metrics)
+            blocking_executor = BlockingExecutor(config.global_blocking_workers)
             application.state.configuration = config
             application.state.checkpointer = checkpointer
             application.state.repository = repository
             application.state.concurrency_controller = concurrency_controller
             application.state.run_manager = run_manager
+            application.state.blocking_executor = blocking_executor
+            application.state.runtime_metrics = runtime_metrics
+            application.state.accepting_research = True
             application.state.active_run_ids = set()
             application.state.resume_claims = set()
             application.state.resume_claim_lock = asyncio.Lock()
@@ -395,6 +403,62 @@ def create_app() -> FastAPI:
                 await reconcile_startup_runs(application)
                 yield
             finally:
+                application.state.accepting_research = False
+                await run_manager.begin_shutdown()
+                await blocking_executor.begin_shutdown()
+                try:
+                    await asyncio.wait_for(
+                        asyncio.gather(
+                            run_manager.wait_idle(),
+                            blocking_executor.wait_idle(),
+                        ),
+                        timeout=config.cancel_grace_period_seconds,
+                    )
+                except TimeoutError:
+                    remaining_run_ids = await run_manager.active_run_ids()
+                    if remaining_run_ids:
+                        runtime_metrics.increment(
+                            "orphan_task_total", len(remaining_run_ids)
+                        )
+                    for run_id in remaining_run_ids:
+                        try:
+                            run = await repository.get_run(run_id)
+                            if run is None or run.status in {
+                                "completed",
+                                "failed",
+                                "cancelled",
+                            }:
+                                continue
+                            target_status = (
+                                "interrupted"
+                                if run.status
+                                in {
+                                    "planning",
+                                    "researching",
+                                    "reporting",
+                                    "interrupted",
+                                }
+                                else "failed"
+                            )
+                            await repository.update_run_status(
+                                run_id=run_id,
+                                status=target_status,
+                                current_phase=run.current_phase,
+                                error=(
+                                    "Application shutdown exceeded cancellation "
+                                    "grace period"
+                                ),
+                                status_reason="application_shutdown",
+                            )
+                        except Exception:
+                            logger.exception(
+                                "Failed to persist shutdown state for run {}",
+                                run_id,
+                            )
+                await blocking_executor.shutdown()
+                # Once blocking providers have returned, every cancelled owner
+                # must fully unwind before persistence contexts are closed.
+                await run_manager.wait_idle()
                 await run_manager.close()
 
     app = FastAPI(title="auto deepsearch", lifespan=lifespan)
@@ -410,7 +474,25 @@ def create_app() -> FastAPI:
         # the historical constructor remain compatible with the app factory.
         agent.concurrency_controller = app.state.concurrency_controller
         agent.run_manager = app.state.run_manager
+        agent.blocking_executor = app.state.blocking_executor
+        agent.metrics = app.state.runtime_metrics
         return agent
+
+    def ensure_accepting_research() -> None:
+        """Reject new and resumed work after lifespan shutdown starts."""
+        if not app.state.accepting_research:
+            raise HTTPException(
+                status_code=503,
+                detail="Research runtime is shutting down",
+            )
+
+    async def mark_user_cancelled(run_id: str) -> None:
+        """Persist cancellation and count completion once per run ID."""
+        await app.state.repository.mark_cancelled(run_id)
+        app.state.runtime_metrics.increment_once(
+            "cancel_completed_total",
+            run_id,
+        )
 
     async def reconcile_one(
         run_id: str,
@@ -512,11 +594,17 @@ def create_app() -> FastAPI:
     def health_check() -> Dict[str, str]:
         return {"status": "ok"}
 
+    @app.get("/metrics/runtime")
+    def runtime_metrics() -> dict[str, Any]:
+        """Expose the single-process stage-five metric snapshot."""
+        return app.state.runtime_metrics.snapshot()
+
     @app.post("/research", response_model=ResearchResponse)
     async def run_research(
         payload: ResearchRequest,
         response: Response,
     ) -> ResearchResponse:
+        ensure_accepting_research()
         run_id = str(uuid4())
         thread_id = run_id
         run_created = False
@@ -547,7 +635,7 @@ def create_app() -> FastAPI:
             )
         except asyncio.CancelledError as exc:
             if run_created and await app.state.repository.is_cancel_requested(run_id):
-                await asyncio.shield(app.state.repository.mark_cancelled(run_id))
+                await asyncio.shield(mark_user_cancelled(run_id))
                 raise HTTPException(
                     status_code=409,
                     detail={
@@ -561,6 +649,7 @@ def create_app() -> FastAPI:
                 ) from exc
             raise
         except ResearchRequestTimeout as exc:
+            app.state.runtime_metrics.increment("request_timeout_total")
             target_status = await asyncio.shield(
                 _mark_stream_interrupted(
                     app.state.repository,
@@ -613,6 +702,7 @@ def create_app() -> FastAPI:
 
     @app.post("/research/stream")
     async def stream_research(payload: ResearchRequest) -> StreamingResponse:
+        ensure_accepting_research()
         run_id = str(uuid4())
         thread_id = run_id
         try:
@@ -650,7 +740,7 @@ def create_app() -> FastAPI:
                     yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
             except asyncio.CancelledError as exc:
                 if await app.state.repository.is_cancel_requested(run_id):
-                    await asyncio.shield(app.state.repository.mark_cancelled(run_id))
+                    await asyncio.shield(mark_user_cancelled(run_id))
                     cancelled_payload = {
                         "types": "cancelled",
                         "code": "user_cancelled",
@@ -673,6 +763,7 @@ def create_app() -> FastAPI:
                     )
                     raise
             except ResearchRequestTimeout as exc:
+                app.state.runtime_metrics.increment("request_timeout_total")
                 target_status = await asyncio.shield(
                     _mark_stream_interrupted(
                         app.state.repository,
@@ -910,8 +1001,13 @@ def create_app() -> FastAPI:
             except ValueError as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
             active = await app.state.run_manager.cancel_run(identifier)
+            if first_request:
+                app.state.runtime_metrics.increment_once(
+                    "cancel_requested_total",
+                    identifier,
+                )
             if not active:
-                await app.state.repository.mark_cancelled(identifier)
+                await mark_user_cancelled(identifier)
             response.status_code = 202 if first_request else 200
         current = await app.state.repository.get_run(identifier)
         if current is None:  # pragma: no cover - deleted concurrently by admin
@@ -926,6 +1022,7 @@ def create_app() -> FastAPI:
 
     @app.post("/research/runs/{run_id}/resume/stream")
     async def resume_research_run(run_id: UUID) -> StreamingResponse:
+        ensure_accepting_research()
         identifier = str(run_id)
         run = await app.state.repository.get_run(identifier)
         if run is None:
@@ -992,9 +1089,7 @@ def create_app() -> FastAPI:
                     yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
             except asyncio.CancelledError as exc:
                 if await app.state.repository.is_cancel_requested(identifier):
-                    await asyncio.shield(
-                        app.state.repository.mark_cancelled(identifier)
-                    )
+                    await asyncio.shield(mark_user_cancelled(identifier))
                     cancelled_payload = {
                         "types": "cancelled",
                         "code": "user_cancelled",
@@ -1017,6 +1112,7 @@ def create_app() -> FastAPI:
                     )
                     raise
             except ResearchRequestTimeout as exc:
+                app.state.runtime_metrics.increment("request_timeout_total")
                 target_status = await asyncio.shield(
                     _mark_stream_interrupted(
                         app.state.repository,

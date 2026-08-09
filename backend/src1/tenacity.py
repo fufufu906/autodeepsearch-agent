@@ -44,11 +44,15 @@ def stop_after_attempt(attempts: int) -> _StopAfterAttempt:
     return _StopAfterAttempt(attempts=attempts)
 
 
-def wait_exponential(*, multiplier: float = 1.0, min: float = 0.0, max: float | None = None) -> _WaitExponential:
+def wait_exponential(
+    *, multiplier: float = 1.0, min: float = 0.0, max: float | None = None
+) -> _WaitExponential:
     return _WaitExponential(multiplier=multiplier, min=min, max=max)
 
 
-def retry_if_exception_type(*exception_types: type[BaseException] | tuple[type[BaseException], ...]) -> _RetryIfExceptionType:
+def retry_if_exception_type(
+    *exception_types: type[BaseException] | tuple[type[BaseException], ...],
+) -> _RetryIfExceptionType:
     flattened: list[type[BaseException]] = []
     for item in exception_types:
         if isinstance(item, tuple):
@@ -90,4 +94,3 @@ def retry(
         return wrapper  # type: ignore[return-value]
 
     return decorator
-

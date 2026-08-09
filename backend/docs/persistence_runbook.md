@@ -56,7 +56,7 @@ uv run alembic check
 Expected revision:
 
 ```text
-bd56b85993f1 (head)
+c4a8f21d6e03 (head)
 ```
 
 PostgreSQL Checkpointer tables are initialized by
@@ -154,3 +154,40 @@ Before an application or schema upgrade:
 4. run the previous-release checkpoint compatibility test;
 5. start one worker and inspect interrupted runs;
 6. retain the backup until recovery and history queries pass.
+
+## 9. Cancellation and graceful shutdown
+
+Explicit cancellation is accepted through:
+
+```powershell
+Invoke-WebRequest `
+  -Method Post `
+  "http://127.0.0.1:8000/research/runs/RUN_ID/cancel"
+```
+
+The first request returns HTTP 202, a repeated cancellation returns HTTP 200,
+and completed or failed runs return HTTP 409. Cancellation is cooperative:
+the asyncio owner is stopped immediately, while an already-running blocking
+provider call retains its search or LLM permit until its worker thread exits.
+Search and LLM clients therefore require real network timeouts.
+
+The application owns one bounded `research-blocking` thread pool with
+`GLOBAL_BLOCKING_WORKERS` workers. During shutdown it:
+
+1. rejects new research and resume requests;
+2. signals and cancels active run owners;
+3. waits up to `CANCEL_GRACE_PERIOD_SECONDS` before recording unfinished runs
+   as `interrupted` with `status_reason=application_shutdown`;
+4. drains and closes the blocking pool;
+5. waits for run owners to unregister;
+6. closes the repository and Checkpointer contexts last.
+
+Resource-release acceptance:
+
+```powershell
+uv run pytest tests/test_cancellation_propagation.py -q
+```
+
+The 100-cancellation test must finish with no active run IDs, no active
+blocking futures, all Semaphore permits restored, and no remaining pool thread
+after executor shutdown.

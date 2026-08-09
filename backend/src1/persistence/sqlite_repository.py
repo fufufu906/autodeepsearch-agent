@@ -181,12 +181,30 @@ class SQLiteResearchRepository:
     async def complete_run_with_report(
         self, *, run_id: str, markdown: str, degraded: bool
     ) -> bool:
-        """Atomically publish the final report unless cancellation won."""
+        """Atomically publish one successful report."""
+        return await self.finalize_run_with_report(
+            run_id=run_id,
+            markdown=markdown,
+            degraded=degraded,
+            status="completed",
+        )
+
+    async def finalize_run_with_report(
+        self,
+        *,
+        run_id: str,
+        markdown: str,
+        degraded: bool,
+        status: str,
+    ) -> bool:
+        """Atomically persist a successful or diagnostic terminal report."""
+        if status not in {"completed", "failed"}:
+            raise ValueError(f"Invalid report terminal status: {status}")
         async with self._write_lock:
             current = await self._fetch_run_for_update(run_id)
             if current["status"] == "cancelled" or current["cancel_requested_at"]:
                 return False
-            if current["status"] == "failed":
+            if current["status"] == "failed" and status != "failed":
                 raise ValueError("Cannot complete a failed research run")
             now = _utc_now()
             await self._connection.execute(
@@ -204,11 +222,16 @@ class SQLiteResearchRepository:
             await self._connection.execute(
                 """
                 UPDATE research_runs
-                SET status = 'completed', current_phase = 'completed', error = NULL,
-                    status_reason = NULL, updated_at = ?
+                SET status = ?, current_phase = 'completed', error = NULL,
+                    status_reason = ?, updated_at = ?
                 WHERE run_id = ?
                 """,
-                (now, run_id),
+                (
+                    status,
+                    "all_tasks_failed" if status == "failed" else None,
+                    now,
+                    run_id,
+                ),
             )
             await self._connection.commit()
             return True

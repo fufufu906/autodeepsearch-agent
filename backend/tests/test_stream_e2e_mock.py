@@ -45,6 +45,9 @@ class FixedReporter:
     def generate_report(self, _state):
         return "# 固定最终报告\n\nMock 全链路执行成功。"
 
+    def build_diagnostic_report(self, _state):
+        return "# Diagnostic report\n\nNo subtask completed successfully."
+
     def build_fallback_report(self, _state, exc):
         raise AssertionError(f"不应生成降级报告：{exc}")
 

@@ -34,11 +34,7 @@ BUSINESS_TABLES = frozenset(
 def _url_secrets(url: str) -> tuple[str, ...]:
     """Extract URL credential fragments for bounded error redaction."""
     parsed = make_url(url)
-    return tuple(
-        value
-        for value in (url, parsed.username, parsed.password)
-        if value
-    )
+    return tuple(value for value in (url, parsed.username, parsed.password) if value)
 
 
 def _database_target(
@@ -81,9 +77,7 @@ def _create_engine(url: str | URL) -> AsyncEngine:
     """Create one lifespan-owned engine with SQLite foreign keys enabled."""
     backend_name = make_url(url).get_backend_name()
     connect_args = (
-        {"connect_timeout": 5}
-        if backend_name == "postgresql"
-        else {"timeout": 5}
+        {"connect_timeout": 5} if backend_name == "postgresql" else {"timeout": 5}
     )
     engine = create_async_engine(
         url,
@@ -117,9 +111,7 @@ async def open_repository(
     target: Configuration | str | Path,
 ) -> AsyncIterator[SQLAlchemyResearchRepository]:
     """Open a SQLAlchemy repository for the application lifespan."""
-    url, database_label, secrets, compatibility_bootstrap = _database_target(
-        target
-    )
+    url, database_label, secrets, compatibility_bootstrap = _database_target(target)
     engine = _create_engine(url)
     try:
         async with engine.begin() as connection:

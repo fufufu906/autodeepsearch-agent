@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
+import time
 import warnings
 from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
@@ -45,34 +46,22 @@ from src1.prompts import (
     task_summarizer_instructions,
     todo_planner_instructions,
 )
-from src1.runtime import ConcurrencyController, RunManager
+from src1.runtime import (
+    BlockingExecutor,
+    ConcurrencyController,
+    ResearchCancelledError,
+    RunManager,
+    RunResources,
+    RuntimeMetrics,
+    raise_if_cancelled,
+)
+from src1.runtime.retry_policy import retry_async, retry_reason, retry_sync
 from src1.security import redact_sensitive_text
 from src1.service.planner import PlanningService
 from src1.service.reporter import ReportingService
 from src1.service.search import dispatch_search, prepare_research_context
 from src1.service.summarizer import SummarizationService
 from src1.service.tool_events import ToolCallTracker
-
-try:
-    from tenacity import (
-        retry,
-        retry_if_exception_type,
-        stop_after_attempt,
-        wait_exponential,
-    )
-except ModuleNotFoundError:
-    from src1.tenacity import (
-        retry,
-        retry_if_exception_type,
-        stop_after_attempt,
-        wait_exponential,
-    )
-
-network_retry_policy = retry(
-    stop=stop_after_attempt(3),
-    wait=wait_exponential(multiplier=1, min=2, max=10),
-    retry=retry_if_exception_type(Exception),
-)
 
 
 class _SafeStreamingHelloAgentsLLM(HelloAgentsLLM):
@@ -134,6 +123,22 @@ async def _consume_stream_queue(
             return
 
 
+async def _wait_for_worker_exit(task: asyncio.Task[Any]) -> None:
+    """Wait for a cooperative blocking worker despite repeated cancellation."""
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            continue
+        except Exception:
+            break
+    if task.done() and not task.cancelled():
+        try:
+            task.result()
+        except Exception:
+            pass
+
+
 # ── state proxy ──────────────────────────────────────────────────────────────
 class _StateProxy:
     """Provide attribute-style state access for existing services.
@@ -184,6 +189,12 @@ def _make_initial_state(
         "todo_items": [],
         "structured_report": None,
         "report_degraded": False,
+        "execution_summary": {
+            "total_tasks": 0,
+            "completed_tasks": 0,
+            "skipped_tasks": 0,
+            "error_tasks": 0,
+        },
         "report_note_id": None,
         "report_note_path": None,
         "search_artifacts_by_task": {},
@@ -201,6 +212,8 @@ class DeepResearchAgent:
         repository: ResearchRepository | None = None,
         concurrency_controller: ConcurrencyController | None = None,
         run_manager: RunManager | None = None,
+        blocking_executor: BlockingExecutor | None = None,
+        metrics: RuntimeMetrics | None = None,
     ) -> None:
         """Initialize services and compile the graph with an optional saver."""
         self.config = config or Configuration.from_env()
@@ -212,6 +225,10 @@ class DeepResearchAgent:
             acquire_timeout_seconds=(self.config.resource_acquire_timeout_seconds),
         )
         self.run_manager = run_manager or RunManager()
+        self.blocking_executor = blocking_executor or BlockingExecutor(
+            self.config.global_blocking_workers
+        )
+        self.metrics = metrics
         self.llm = self._init_llm()
         self.note_tool = (
             NoteTool(workspace=self.config.notes_workspace)
@@ -401,6 +418,40 @@ class DeepResearchAgent:
             manager = RunManager()
             self.run_manager = manager
         return manager
+
+    def _blocking_pool(self) -> BlockingExecutor:
+        """Return the lifespan-owned bounded blocking executor."""
+        executor = getattr(self, "blocking_executor", None)
+        if executor is None:
+            executor = BlockingExecutor(self.config.global_blocking_workers)
+            self.blocking_executor = executor
+        return executor
+
+    async def _run_resources_for_state(
+        self,
+        state: SummaryState,
+    ) -> tuple[str, RunResources]:
+        """Resolve one run's cancellation and concurrency resources."""
+        run_id = state.get("run_id")
+        if not run_id:
+            raise ValueError("run_id is required for runtime control")
+        resources = await self._run_registry().get_or_create(
+            run_id,
+            task_limit=self.config.run_task_concurrency,
+        )
+        return run_id, resources
+
+    def _record_retry(self, operation: str, error: BaseException) -> None:
+        """Record one bounded retry label when metrics are configured."""
+        metrics = getattr(self, "metrics", None)
+        if metrics is not None:
+            metrics.increment_retry(operation, retry_reason(error))
+
+    def _record_provider_timeout(self) -> None:
+        """Record one provider timeout when metrics are configured."""
+        metrics = getattr(self, "metrics", None)
+        if metrics is not None:
+            metrics.increment("provider_timeout_total")
 
     # ── note persistence (unchanged) ──────────────────────────────────────
     def _persist_final_report(
@@ -737,6 +788,7 @@ class DeepResearchAgent:
         self,
         state: SummaryState,
     ) -> dict[str, Any]:
+        execution_summary = self._execution_summary(state)
         await self._update_run_projection(
             state,
             status="reporting",
@@ -745,6 +797,18 @@ class DeepResearchAgent:
         return {
             "run_status": "reporting",
             "current_phase": "reporter",
+            "execution_summary": execution_summary,
+        }
+
+    @staticmethod
+    def _execution_summary(state: SummaryState) -> dict[str, int]:
+        """Count task outcomes for completion and degraded-report rules."""
+        tasks = state.get("todo_items", [])
+        return {
+            "total_tasks": len(tasks),
+            "completed_tasks": sum(task.status == "completed" for task in tasks),
+            "skipped_tasks": sum(task.status == "skipped" for task in tasks),
+            "error_tasks": sum(task.status == "error" for task in tasks),
         }
 
     # ── node: planner ─────────────────────────────────────────────────────
@@ -754,16 +818,35 @@ class DeepResearchAgent:
     async def _planner_node(self, state: SummaryState) -> dict[str, Any]:
         writer = get_stream_writer()
         s = cast(Any, _StateProxy(state))  # type: ignore
+        run_id, run_resources = await self._run_resources_for_state(state)
+        raise_if_cancelled(run_id, run_resources)
 
-        async with self._concurrency_controls().llm_slot():
-            todo_items = await asyncio.to_thread(
-                self.Planner.plan_todo_list,
-                s,
+        async with self._concurrency_controls().llm_slot(
+            run_id=run_id,
+            run_resources=run_resources,
+        ):
+            raise_if_cancelled(run_id, run_resources)
+            deadline = asyncio.get_running_loop().time() + self.config.llm_timeout
+            todo_items = await retry_async(
+                lambda: self._blocking_pool().run(
+                    self.Planner.plan_todo_list,
+                    s,
+                ),
+                max_attempts=self.config.llm_max_attempts,
+                deadline=deadline,
+                base_delay=self.config.retry_base_delay_seconds,
+                max_delay=self.config.retry_max_delay_seconds,
+                on_retry=lambda error, _attempt: self._record_retry("planner", error),
             )
+            raise_if_cancelled(run_id, run_resources)
         self._drain_tool_events(state, step=0)
 
         if not todo_items:
-            todo_items = [await asyncio.to_thread(self.Planner.create_fallback_task, s)]
+            raise_if_cancelled(run_id, run_resources)
+            todo_items = [
+                await self._blocking_pool().run(self.Planner.create_fallback_task, s)
+            ]
+            raise_if_cancelled(run_id, run_resources)
 
         for index, task in enumerate(todo_items, start=1):
             task.stream_token = f"task_{task.id}"
@@ -891,30 +974,42 @@ class DeepResearchAgent:
             )
 
             # --- search (blocking → thread) ---
-            @network_retry_policy
             def _safe_search():
                 return dispatch_search(
                     task.query, self.config, state.get("research_loop_count", 0)
                 )
 
             try:
-                run_id = state.get("run_id")
-                if not run_id:
-                    raise ValueError(
-                        "run_id is required for search concurrency control"
+                run_id, run_resources = await self._run_resources_for_state(state)
+                raise_if_cancelled(run_id, run_resources)
+                async with self._concurrency_controls().search_slot(
+                    run_resources,
+                    run_id=run_id,
+                ):
+                    raise_if_cancelled(run_id, run_resources)
+                    deadline = (
+                        asyncio.get_running_loop().time()
+                        + self.config.search_timeout_seconds
                     )
-                run_resources = await self._run_registry().get_or_create(
-                    run_id,
-                    task_limit=self.config.run_task_concurrency,
-                )
-                async with self._concurrency_controls().search_slot(run_resources):
                     (
                         search_result,
                         notices,
                         answer_text,
                         backend,
-                    ) = await asyncio.to_thread(_safe_search)
+                    ) = await retry_async(
+                        lambda: self._blocking_pool().run(_safe_search),
+                        max_attempts=self.config.search_max_attempts,
+                        deadline=deadline,
+                        base_delay=self.config.retry_base_delay_seconds,
+                        max_delay=self.config.retry_max_delay_seconds,
+                        on_retry=lambda error, _attempt: self._record_retry(
+                            "search", error
+                        ),
+                    )
+                    raise_if_cancelled(run_id, run_resources)
             except Exception as exc:
+                if isinstance(exc, TimeoutError):
+                    self._record_provider_timeout()
                 logger.error("Task %d search failed after retries: %s", task.id, exc)
                 search_result, notices, answer_text, backend = (
                     None,
@@ -1091,7 +1186,12 @@ class DeepResearchAgent:
             run_id,
             task_limit=self.config.run_task_concurrency,
         )
-        async with self._concurrency_controls().task_llm_slot(run_resources):
+        raise_if_cancelled(run_id, run_resources)
+        async with self._concurrency_controls().task_llm_slot(
+            run_resources,
+            run_id=run_id,
+        ):
+            raise_if_cancelled(run_id, run_resources)
             return await self._execute_summarize_task_node(state)
 
     async def _execute_summarize_task_node(
@@ -1105,6 +1205,8 @@ class DeepResearchAgent:
         step = artifact["step"]
         context = artifact["context"]
         stoken = task.stream_token or ""
+        run_id, run_resources = await self._run_resources_for_state(state)
+        raise_if_cancelled(run_id, run_resources)
 
         if artifact["skip_summary"]:
             await self._upsert_task_projection(state, task)
@@ -1122,7 +1224,6 @@ class DeepResearchAgent:
             except RuntimeError:
                 return
 
-        @network_retry_policy
         def _make_stream():
             return self.summarizer.stream_task_summary(
                 cast(Any, _StateProxy(state)),
@@ -1131,21 +1232,46 @@ class DeepResearchAgent:
             )
 
         def _run_llm_stream() -> None:
-            def getter() -> str:
-                return ""
-
             try:
-                stream, getter = _make_stream()
-                for chunk in stream:
-                    if stream_cancelled.is_set():
-                        return
-                    if chunk:
-                        _enqueue_stream_item(("chunk", chunk))
-                _enqueue_stream_item(("done", getter()))
-            except Exception as exc:
-                _enqueue_stream_item(("error", (exc, getter().strip())))
 
-        worker_future = loop.run_in_executor(None, _run_llm_stream)
+                def _stream_attempt() -> str:
+                    stream, getter = _make_stream()
+                    emitted = False
+                    try:
+                        for chunk in stream:
+                            if stream_cancelled.is_set():
+                                return ""
+                            if chunk:
+                                emitted = True
+                                _enqueue_stream_item(("chunk", chunk))
+                    except Exception as exc:
+                        if emitted:
+                            raise ValueError(
+                                "LLM stream failed after emitting output"
+                            ) from exc
+                        raise
+                    return getter()
+
+                result = retry_sync(
+                    _stream_attempt,
+                    max_attempts=self.config.llm_max_attempts,
+                    deadline=(time.monotonic() + self.config.task_summary_timeout),
+                    base_delay=self.config.retry_base_delay_seconds,
+                    max_delay=self.config.retry_max_delay_seconds,
+                    on_retry=lambda error, _attempt: self._record_retry(
+                        "summarize", error
+                    ),
+                )
+                _enqueue_stream_item(("done", result))
+            except Exception as exc:
+                _enqueue_stream_item(("error", (exc, "")))
+
+        worker_task = asyncio.create_task(
+            self._blocking_pool().run(
+                _run_llm_stream,
+                stop_event=stream_cancelled,
+            )
+        )
         summary_text = ""
         summary_chunks: list[str] = []
         summary_error: Exception | None = None
@@ -1155,6 +1281,7 @@ class DeepResearchAgent:
                 chunk_queue,
                 self.config.task_summary_timeout,
             ):
+                raise_if_cancelled(run_id, run_resources)
                 if kind == "chunk":
                     summary_chunks.append(payload)
                     writer(
@@ -1175,14 +1302,24 @@ class DeepResearchAgent:
                     summary_error, partial_summary = payload
                     summary_text = partial_summary or "".join(summary_chunks)
         except TimeoutError:
+            self._record_provider_timeout()
             summary_text = "".join(summary_chunks).strip()
             summary_error = TimeoutError(
                 f"任务摘要超过 {self.config.task_summary_timeout} 秒"
             )
+            stream_cancelled.set()
+            worker_task.cancel()
+            await _wait_for_worker_exit(worker_task)
+        except BaseException:
+            stream_cancelled.set()
+            worker_task.cancel()
+            await _wait_for_worker_exit(worker_task)
+            raise
         finally:
             if summary_error is not None:
                 stream_cancelled.set()
-                worker_future.cancel()
+            if not worker_task.done():
+                await _wait_for_worker_exit(worker_task)
 
         if summary_error is None:
             task.summary = summary_text.strip() if summary_text else "暂无可用信息"
@@ -1242,15 +1379,53 @@ class DeepResearchAgent:
         """Generate report content without performing persistence side effects."""
         writer = get_stream_writer()
         s = cast(Any, _StateProxy(state))  # type: ignore
-        report_degraded = False
+        execution_summary = state.get("execution_summary") or self._execution_summary(
+            state
+        )
+        report_degraded = bool(
+            execution_summary["skipped_tasks"] or execution_summary["error_tasks"]
+        )
+        run_id, run_resources = await self._run_resources_for_state(state)
+        raise_if_cancelled(run_id, run_resources)
+
+        if execution_summary["completed_tasks"] == 0:
+            report = self.reporting.build_diagnostic_report(s)
+            return {
+                "structured_report": report,
+                "running_summary": report,
+                "report_degraded": True,
+                "execution_summary": execution_summary,
+            }
 
         try:
-            async with self._concurrency_controls().llm_slot():
+            async with self._concurrency_controls().llm_slot(
+                run_id=run_id,
+                run_resources=run_resources,
+            ):
+                raise_if_cancelled(run_id, run_resources)
                 report = await asyncio.wait_for(
-                    asyncio.to_thread(self.reporting.generate_report, s),
+                    retry_async(
+                        lambda: self._blocking_pool().run(
+                            self.reporting.generate_report,
+                            s,
+                        ),
+                        max_attempts=self.config.llm_max_attempts,
+                        deadline=(
+                            asyncio.get_running_loop().time()
+                            + self.config.report_timeout
+                        ),
+                        base_delay=self.config.retry_base_delay_seconds,
+                        max_delay=self.config.retry_max_delay_seconds,
+                        on_retry=lambda error, _attempt: self._record_retry(
+                            "reporter", error
+                        ),
+                    ),
                     timeout=self.config.report_timeout,
                 )
+                raise_if_cancelled(run_id, run_resources)
         except Exception as exc:
+            if isinstance(exc, TimeoutError):
+                self._record_provider_timeout()
             logger.exception("Final report generation failed: %s", exc)
             safe_error = RuntimeError(self._redact(exc))
             report = self.reporting.build_fallback_report(s, safe_error)
@@ -1268,6 +1443,7 @@ class DeepResearchAgent:
             "structured_report": report,
             "running_summary": report,
             "report_degraded": report_degraded,
+            "execution_summary": execution_summary,
         }
 
     async def _persist_report_node(
@@ -1278,22 +1454,38 @@ class DeepResearchAgent:
         writer = get_stream_writer()
         report = state.get("structured_report") or state.get("running_summary", "")
         report_degraded = state.get("report_degraded", False)
+        execution_summary = state.get("execution_summary") or self._execution_summary(
+            state
+        )
+        terminal_status = (
+            "completed" if execution_summary["completed_tasks"] >= 1 else "failed"
+        )
         final_step = len(state.get("todo_items", [])) + 1
+        run_id, run_resources = await self._run_resources_for_state(state)
 
         try:
+            raise_if_cancelled(run_id, run_resources)
             for event in self._drain_tool_events(state, step=final_step):
                 writer({"sse": event})
 
             repository = getattr(self, "repository", None)
-            run_id = state.get("run_id")
             if repository is not None and run_id:
-                completed = await repository.complete_run_with_report(
+                raise_if_cancelled(run_id, run_resources)
+                completed = await repository.finalize_run_with_report(
                     run_id=run_id,
                     markdown=report,
                     degraded=report_degraded,
+                    status=terminal_status,
                 )
                 if not completed:
-                    raise asyncio.CancelledError
+                    raise ResearchCancelledError(run_id)
+                metrics = getattr(self, "metrics", None)
+                if (
+                    metrics is not None
+                    and terminal_status == "completed"
+                    and report_degraded
+                ):
+                    metrics.increment_once("partial_failure_run_total", run_id)
 
             note_event = self._persist_final_report(state, report)
             if note_event:
@@ -1305,6 +1497,8 @@ class DeepResearchAgent:
                         "types": "final_report",
                         "report": report,
                         "degraded": report_degraded,
+                        "status": terminal_status,
+                        "execution_summary": execution_summary,
                         "note_id": state.get("report_note_id"),
                         "note_path": state.get("report_note_path"),
                     }
@@ -1314,7 +1508,7 @@ class DeepResearchAgent:
                 "running_summary": report,
                 "report_note_id": state.get("report_note_id"),
                 "report_note_path": state.get("report_note_path"),
-                "run_status": "completed",
+                "run_status": terminal_status,
                 "current_phase": "completed",
             }
         finally:

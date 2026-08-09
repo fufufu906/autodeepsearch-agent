@@ -1,4 +1,3 @@
-
 from __future__ import annotations
 
 import logging
@@ -8,8 +7,10 @@ CHARS_PER_TOKEN = 4
 
 logger = logging.getLogger(__name__)
 
-def get_config_value(value :Any) ->str:
-    return  value if isinstance(value, str) else value.value
+
+def get_config_value(value: Any) -> str:
+    return value if isinstance(value, str) else value.value
+
 
 def strip_thinking_tokens(text: str) -> str:
     while "<think>" in text and "</think>" in text:
@@ -17,6 +18,8 @@ def strip_thinking_tokens(text: str) -> str:
         end = text.find("</think>") + len("</think>")
         text = text[:start] + text[end:]
     return text
+
+
 # 去重（Deduplicate）：通过网址（URL）作为唯一键，把搜索引擎返回的重复网页刷掉。
 # 转换为结构化字符串（Format to Str）：把清洗后的列表，拼装成带有特定暗号标签的、规范的 Markdown 长文本字符串。
 def deduplicate_and_format_sources(
@@ -34,8 +37,8 @@ def deduplicate_and_format_sources(
     for source in sources_list:
         url = source.get("url")
         if not url:
-            continue# 没有网址的垃圾数据直接过滤掉
-        if url not in unique_sources:# 核心：只有当这个 URL 第一次出现时，才把它存进字
+            continue  # 没有网址的垃圾数据直接过滤掉
+        if url not in unique_sources:  # 核心：只有当这个 URL 第一次出现时，才把它存进字
             unique_sources[url] = source
 
     formatted_parts: List[str] = []
@@ -60,9 +63,9 @@ def deduplicate_and_format_sources(
 
     return "".join(formatted_parts).strip()
 
+
 # 包含搜索结果的 Python 字典（Dict）转换并提炼为一个结构化的 Markdown 列表字符串（str）
 def format_sources(search_results: Dict[str, Any] | None) -> str:
-
     if not search_results:
         return ""
 

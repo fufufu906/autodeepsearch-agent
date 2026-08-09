@@ -330,7 +330,7 @@ async def test_two_real_agent_runs_share_process_limits(
         agent.graph = agent._build_graph()
         return agent
 
-    run_ids = ("concurrency-run-a", "concurrency-run-b")
+    run_ids = tuple(f"concurrency-run-{index}" for index in range(5))
     async with (
         open_checkpointer(config) as checkpointer,
         open_repository(config.resolved_sqlite_repository_path()) as repository,
@@ -341,10 +341,7 @@ async def test_two_real_agent_runs_share_process_limits(
                 thread_id=run_id,
                 topic=run_id,
             )
-        agents = [
-            build_agent(checkpointer, repository),
-            build_agent(checkpointer, repository),
-        ]
+        agents = [build_agent(checkpointer, repository) for _ in run_ids]
         results = await asyncio.gather(
             *(
                 agent.arun(run_id, run_id=run_id, thread_id=run_id)

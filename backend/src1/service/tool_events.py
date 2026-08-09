@@ -8,8 +8,9 @@ from typing import Any, Optional, Callable, cast
 from src1.models import TodoItem
 
 
-
 logger = logging.getLogger(__name__)
+
+
 @dataclass
 class ToolCallEvent:
     id: int
@@ -21,6 +22,7 @@ class ToolCallEvent:
     task_id: Optional[int]
     note_id: Optional[str]
 
+
 class ToolCallTracker:
     def __init__(self, notes_workspace: Optional[str]) -> None:
         self._notes_workspace = notes_workspace
@@ -29,7 +31,7 @@ class ToolCallTracker:
         self._lock = Lock()
         self._event_sink: Optional[Callable[[dict[str, Any]], None]] = None
 
-    def record(self,payload: dict[str, Any])->None:
+    def record(self, payload: dict[str, Any]) -> None:
         """记录模型工具调用情况，便于日志与前端展示。"""
 
         agent_name = str(payload.get("agent_name") or "unknown")
@@ -76,16 +78,17 @@ class ToolCallTracker:
         if sink is not None:
             event_sink = cast(Callable[[dict[str, Any]], None], sink)
             event_sink(self._build_payload(event, step=None))
-    #把后台多线程环境中、由大模型触发的各种外部工具事件（如正在读写 NoteTool 产生的中间日志）中尚未消费的增量数据提取出来，
+
+    # 把后台多线程环境中、由大模型触发的各种外部工具事件（如正在读写 NoteTool 产生的中间日志）中尚未消费的增量数据提取出来，
     # 一方面就地将新生成的 note_id 强行回填绑定到全局的图状态 state.todo_items 中，
     # 另一方面将这些增量事件打包，准备通过 SSE 无阻塞地实时推送给前端。
     def drain(self, state: Any, *, step: Optional[int] = None) -> list[dict[str, Any]]:
         """提取尚未消费的工具调用事件，并同步任务的 note_id。"""
 
         with self._lock:
-            if self._cursor>=len(self._events):
+            if self._cursor >= len(self._events):
                 return []
-            new_events = self._events[self._cursor:]
+            new_events = self._events[self._cursor :]
             self._cursor = len(self._events)
 
         if state.todo_items:
@@ -97,12 +100,11 @@ class ToolCallTracker:
                 self._attach_note_to_task(state.todo_items, task_id, note_id)
         payload: list[dict[str, Any]] = []
         for event in new_events:
-            single = self._build_payload(event,step= step)
+            single = self._build_payload(event, step=step)
             payload.append(single)
         return payload
 
     def reset(self) -> None:
-
         with self._lock:
             self._events.clear()
             self._cursor = 0
@@ -123,12 +125,12 @@ class ToolCallTracker:
                 for event in self._events
             ]
 
-
     def set_event_sink(self, sink: Optional[Callable[[dict[str, Any]], None]]) -> None:
         self._event_sink = sink
 
-
-    def _attach_note_to_task(self, tasks: list[TodoItem], task_id: int, note_id: str) -> None:
+    def _attach_note_to_task(
+        self, tasks: list[TodoItem], task_id: int, note_id: str
+    ) -> None:
         # 做一个“建立契约”的动作：它把一个抽象的任务（内存里的对象）和一个具体的档案（磁盘上的文件）正式绑定在了一起。
         for task in tasks:
             if task.id != task_id:
@@ -139,7 +141,9 @@ class ToolCallTracker:
                     task.note_path = str(Path(self._notes_workspace) / f"{note_id}.md")
                 break
 
-    def _build_payload(self, event: ToolCallEvent, step: Optional[int]) -> dict[str, Any]:
+    def _build_payload(
+        self, event: ToolCallEvent, step: Optional[int]
+    ) -> dict[str, Any]:
         payload = {
             "types": "tool_call",
             "event_id": event.id,
@@ -156,10 +160,11 @@ class ToolCallTracker:
         if step is not None:
             payload["step"] = step
         return payload
+
     def _infer_task_id(self, parameters: dict[str, Any]) -> Optional[int]:
         """尝试从工具参数推断 task_id。"""
 
-        if not  parameters:
+        if not parameters:
             return None
 
         if "task_id" in parameters:
@@ -188,4 +193,3 @@ class ToolCallTracker:
         if match:
             return match.group(1).strip()
         return None
-

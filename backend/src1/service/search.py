@@ -18,7 +18,8 @@ def _is_empty_search_error(exc: Exception) -> bool:
     text = str(exc).lower()
     return "no results found" in text
 
-#全网混合检索的统一网关（Search Gateway）”角色
+
+# 全网混合检索的统一网关（Search Gateway）”角色
 def dispatch_search(
     query: str,
     config: Configuration,
@@ -37,12 +38,13 @@ def dispatch_search(
                 "max_tokens_per_source": MAX_TOKENS_PER_SOURCE,
                 "loop_count": loop_count,
             }
-
         )
     except Exception as e:
         if _is_empty_search_error(e):
             notice = f"{search_api} 搜索未返回结果，将跳过该任务。"
-            logger.info("Search returned no results: backend=%s query=%s", search_api, query)
+            logger.info(
+                "Search returned no results: backend=%s query=%s", search_api, query
+            )
             empty_payload: dict[str, Any] = {
                 "results": [],
                 "backend": search_api,
@@ -64,7 +66,7 @@ def dispatch_search(
             "notices": notices,
         }
     else:
-        payload =raw_response
+        payload = raw_response
         notices = list(payload.get("notice") or [])
 
     backend_label = str(payload.get("backend") or search_api)
@@ -74,7 +76,6 @@ def dispatch_search(
     if notices:
         for notice in notices:
             logger.info("Search notice (%s): %s", backend_label, notice)
-
 
     logger.info(
         "Search backend=%s resolved_backend=%s answer=%s results=%s",
@@ -86,11 +87,12 @@ def dispatch_search(
 
     return payload, notices, answer_text, backend_label
 
+
 def prepare_research_context(
-        search_result: dict[str, Any] | None,
-        answer_text: Optional[str],
-        config: Configuration,
-)-> Tuple[str,str]:
+    search_result: dict[str, Any] | None,
+    answer_text: Optional[str],
+    config: Configuration,
+) -> Tuple[str, str]:
     sources_summary = format_sources(search_result)
     context = deduplicate_and_format_sources(
         search_result or {"results": []},

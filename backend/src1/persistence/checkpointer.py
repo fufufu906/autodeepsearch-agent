@@ -145,6 +145,4 @@ async def open_checkpointer(
             yield checkpointer
         return
 
-    raise ValueError(
-        f"Unsupported checkpoint backend: {config.checkpoint_backend}"
-    )
+    raise ValueError(f"Unsupported checkpoint backend: {config.checkpoint_backend}")

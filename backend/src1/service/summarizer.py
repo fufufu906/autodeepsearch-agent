@@ -12,19 +12,18 @@ from src1.service.note import build_note_guidance
 from src1.service.text_processing import strip_tool_calls
 
 
-
-
 class SummarizationService:
-    def __init__(self,
-                 summarizer_factory: Callable[[],ToolAwareSimpleAgent],
-                 config: Configuration,
-                 )-> None:
-                self._agent_factory = summarizer_factory
-                self._config = config
+    def __init__(
+        self,
+        summarizer_factory: Callable[[], ToolAwareSimpleAgent],
+        config: Configuration,
+    ) -> None:
+        self._agent_factory = summarizer_factory
+        self._config = config
 
-    #“单任务情报提炼与脱水核心（Task Summarizer Engine）”
+    # “单任务情报提炼与脱水核心（Task Summarizer Engine）”
     def summarize_task(self, state: Any, task: TodoItem, context: str) -> str:
-        prompt = self._build_prompt( state,task,context)
+        prompt = self._build_prompt(state, task, context)
         agent = self._agent_factory()
 
         try:
@@ -39,19 +38,19 @@ class SummarizationService:
         summary_text = strip_thinking_tokens(summary_text).strip()
         return summary_text or "暂无可用信息"
 
-
     # “实时渲染（看过程）”与“数据持久化（要结果）”
-    def stream_task_summary(self, state: Any,
-                            task: TodoItem, context: str
-                            ) -> Tuple[Iterator[str], Callable[[], str]]:
+    def stream_task_summary(
+        self, state: Any, task: TodoItem, context: str
+    ) -> Tuple[Iterator[str], Callable[[], str]]:
         prompt = self._build_prompt(state, task, context)
         remove_thinking = self._config.strip_thinking_tokens
         raw_buffer = ""
         visible_output = ""
         emit_index = 0
         agent = self._agent_factory()
+
         # 在流式传输（Streaming）中，实时剔除大模型（如 DeepSeek-R1）的  标签以及里面包裹的“内心独白”（思维链文本），只把干净的、真正的答案输出给前端。
-        def flush_visible()-> Iterator[str]:
+        def flush_visible() -> Iterator[str]:
             nonlocal emit_index, raw_buffer
             while True:
                 start = raw_buffer.find("<think>", emit_index)
@@ -63,7 +62,7 @@ class SummarizationService:
                             yield segment
                     break
 
-                if start >emit_index:
+                if start > emit_index:
                     segment = raw_buffer[emit_index:start]
                     emit_index = start
                     if segment:
@@ -73,8 +72,9 @@ class SummarizationService:
                 if end == -1:
                     break
                 emit_index = end + len("</think>")
+
         # 控制着流式输出，还决定了要不要把大模型的原始数据流（Raw Stream）送去flush_visible() 过滤器进行“去思考标签”加工
-        def generator()-> Iterator[str]:
+        def generator() -> Iterator[str]:
             nonlocal raw_buffer, visible_output, emit_index
             try:
                 for chunk in agent.stream_run(prompt):
@@ -96,7 +96,7 @@ class SummarizationService:
                             yield segment
                 agent.clear_history()
 
-        def get_summary()-> str:
+        def get_summary() -> str:
             if remove_thinking:
                 cleaned = strip_thinking_tokens(visible_output)
             else:
@@ -110,8 +110,7 @@ class SummarizationService:
         note_guidance = ""
         if self._config.enable_notes and self._config.use_tool_calling:
             note_guidance = (
-                f"{build_note_guidance(task)}\n"
-                "请先同步笔记，再返回 Markdown 总结。\n"
+                f"{build_note_guidance(task)}\n请先同步笔记，再返回 Markdown 总结。\n"
             )
 
         return (
@@ -123,5 +122,3 @@ class SummarizationService:
             f"{note_guidance}"
             "请返回一份面向用户的 Markdown 总结（仍遵循任务总结模板）。"
         )
-
-

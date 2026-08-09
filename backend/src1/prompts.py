@@ -4,6 +4,7 @@ from datetime import datetime
 def get_current_date():
     return datetime.now().strftime("%B %d, %Y")
 
+
 todo_planner_instructions = """
 你是一个研究规划专家。你的任务是将用户的研究主题分解为3-5个子任务。
 
@@ -126,4 +127,3 @@ report_writer_instructions = """
 [1] https://example.com/source1
 ...
 """
-

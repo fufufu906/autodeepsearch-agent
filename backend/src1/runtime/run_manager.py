@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 from src1.runtime.concurrency import RunResources
+from src1.runtime.metrics import RuntimeMetrics
 
 
 class RunAlreadyActiveError(RuntimeError):
@@ -23,14 +24,20 @@ class RunResourcesNotFoundError(LookupError):
     """Report that no process-local resources exist for a run ID."""
 
 
+class RuntimeShuttingDownError(RuntimeError):
+    """Report an attempt to start work after shutdown began."""
+
+
 class RunManager:
     """Own the process-local resources for active run IDs."""
 
-    def __init__(self) -> None:
+    def __init__(self, metrics: RuntimeMetrics | None = None) -> None:
         """Initialize an empty process-local run registry."""
         self._runs: dict[str, RunResources] = {}
         self._owner_tasks: dict[str, asyncio.Task[Any]] = {}
         self._cancel_requests: set[str] = set()
+        self._closing = False
+        self.metrics = metrics
         self._lock = asyncio.Lock()
 
     async def register(
@@ -41,17 +48,23 @@ class RunManager:
     ) -> RunResources:
         """Register a new active execution and reject duplicate ownership."""
         async with self._lock:
+            if self._closing:
+                raise RuntimeShuttingDownError("Research runtime is shutting down")
             if run_id in self._runs:
                 raise RunAlreadyActiveError(run_id)
             resources = RunResources(task_limit=task_limit)
             if run_id in self._cancel_requests:
                 resources.cancel_event.set()
             self._runs[run_id] = resources
+            if self.metrics is not None:
+                self.metrics.add_gauge("active_runs", 1)
             return resources
 
     async def get(self, run_id: str) -> RunResources:
         """Return resources for a registered run."""
         async with self._lock:
+            if self._closing:
+                raise RuntimeShuttingDownError("Research runtime is shutting down")
             resources = self._runs.get(run_id)
         if resources is None:
             raise RunResourcesNotFoundError(f"No active resources for run: {run_id}")
@@ -71,6 +84,8 @@ class RunManager:
                 if run_id in self._cancel_requests:
                     resources.cancel_event.set()
                 self._runs[run_id] = resources
+                if self.metrics is not None:
+                    self.metrics.add_gauge("active_runs", 1)
             return resources
 
     async def bind_owner_task(
@@ -107,8 +122,10 @@ class RunManager:
     async def unregister(self, run_id: str) -> None:
         """Forget a finished execution's process-local resources."""
         async with self._lock:
-            self._runs.pop(run_id, None)
+            removed = self._runs.pop(run_id, None)
             self._owner_tasks.pop(run_id, None)
+            if removed is not None and self.metrics is not None:
+                self.metrics.add_gauge("active_runs", -1)
 
     @asynccontextmanager
     async def run_scope(
@@ -124,14 +141,12 @@ class RunManager:
         finally:
             await self.unregister(run_id)
 
-    async def close(self) -> None:
-        """Signal all registered runs and clear the process-local registry."""
+    async def begin_shutdown(self) -> None:
+        """Reject new runs and signal every active execution."""
         async with self._lock:
             resources = list(self._runs.values())
             owners = list(self._owner_tasks.values())
-            self._runs.clear()
-            self._owner_tasks.clear()
-            self._cancel_requests.clear()
+            self._closing = True
         for item in resources:
             item.cancel_event.set()
         current = asyncio.current_task()
@@ -139,7 +154,41 @@ class RunManager:
             if owner is not current and not owner.done():
                 owner.cancel()
 
+    async def wait_idle(self) -> None:
+        """Wait until active owners have unwound and unregistered their runs."""
+        while True:
+            async with self._lock:
+                owners = [
+                    task for task in self._owner_tasks.values() if not task.done()
+                ]
+                runs_empty = not self._runs
+            if not owners and runs_empty:
+                return
+            if owners:
+                await asyncio.gather(
+                    *(asyncio.shield(task) for task in owners),
+                    return_exceptions=True,
+                )
+            else:
+                await asyncio.sleep(0.01)
+
+    async def close(self) -> None:
+        """Finish shutdown and clear only already-signalled registries."""
+        await self.begin_shutdown()
+        async with self._lock:
+            remaining = len(self._runs)
+            self._runs.clear()
+            self._owner_tasks.clear()
+            self._cancel_requests.clear()
+            if remaining and self.metrics is not None:
+                self.metrics.add_gauge("active_runs", -remaining)
+
     async def active_run_ids(self) -> set[str]:
         """Return a snapshot of active run IDs for diagnostics and tests."""
         async with self._lock:
             return set(self._runs)
+
+    async def active_owner_count(self) -> int:
+        """Return the number of unfinished request owner tasks."""
+        async with self._lock:
+            return sum(not task.done() for task in self._owner_tasks.values())

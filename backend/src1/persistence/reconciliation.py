@@ -134,7 +134,7 @@ def normalize_checkpoint_state(values: dict[str, Any]) -> dict[str, Any]:
             )
 
     report = ""
-    if status == "completed":
+    if status in {"completed", "failed"}:
         report = str(
             values.get("structured_report") or values.get("running_summary") or ""
         )
