@@ -117,6 +117,96 @@ class Configuration(BaseModel):
         title="Report Timeout",
         description="Hard deadline (seconds) for final report generation",
     )
+
+    # Concurrency limits are declared before they are wired into the runtime so
+    # every execution path reads the same validated values.
+    run_task_concurrency: int = Field(
+        default=3,
+        ge=1,
+        le=32,
+        title="Run Task Concurrency",
+        description="Maximum concurrent subtasks within one research run",
+    )
+    global_search_concurrency: int = Field(
+        default=8,
+        ge=1,
+        le=128,
+        title="Global Search Concurrency",
+        description="Maximum concurrent search operations in one process",
+    )
+    global_llm_concurrency: int = Field(
+        default=4,
+        ge=1,
+        le=128,
+        title="Global LLM Concurrency",
+        description="Maximum concurrent LLM operations in one process",
+    )
+    global_blocking_workers: int = Field(
+        default=8,
+        ge=1,
+        le=128,
+        title="Global Blocking Workers",
+        description="Maximum workers in the bounded blocking thread pool",
+    )
+
+    # A request timeout covers one initial or resumed execution attempt. It is
+    # intentionally separate from the provider- and node-level deadlines.
+    request_timeout_seconds: int = Field(
+        default=900,
+        ge=10,
+        title="Request Timeout",
+        description="Hard deadline for one research or resume attempt",
+    )
+    search_timeout_seconds: int = Field(
+        default=60,
+        ge=1,
+        title="Search Timeout",
+        description="Hard deadline for one search attempt",
+    )
+    resource_acquire_timeout_seconds: int = Field(
+        default=60,
+        ge=1,
+        title="Resource Acquire Timeout",
+        description="Maximum wait for a concurrency permit",
+    )
+    cancel_grace_period_seconds: int = Field(
+        default=10,
+        ge=0,
+        title="Cancellation Grace Period",
+        description="Grace period for cooperative resource cleanup",
+    )
+
+    # Attempt counts include the first call. Runtime retry classification is
+    # implemented separately so validation errors and cancellation are never
+    # retried merely because these values are greater than one.
+    search_max_attempts: int = Field(
+        default=3,
+        ge=1,
+        le=10,
+        title="Search Maximum Attempts",
+        description="Maximum attempts for a transient search failure",
+    )
+    llm_max_attempts: int = Field(
+        default=2,
+        ge=1,
+        le=10,
+        title="LLM Maximum Attempts",
+        description="Maximum attempts for a transient LLM failure",
+    )
+    retry_base_delay_seconds: float = Field(
+        default=0.5,
+        ge=0,
+        le=60,
+        title="Retry Base Delay",
+        description="Initial retry backoff delay in seconds",
+    )
+    retry_max_delay_seconds: float = Field(
+        default=8,
+        ge=0,
+        le=300,
+        title="Retry Maximum Delay",
+        description="Maximum retry backoff delay in seconds",
+    )
     checkpoint_backend: CheckpointBackend = Field(
         default="sqlite",
         title="Checkpoint Backend",
@@ -218,9 +308,21 @@ class Configuration(BaseModel):
             )
 
         if self.checkpoint_backend == "postgres" and not self.database_url:
+            errors.append("CHECKPOINT_BACKEND=postgres 时必须配置 DATABASE_URL")
+
+        longest_operation_timeout = max(
+            self.search_timeout_seconds,
+            self.task_summary_timeout,
+            self.report_timeout,
+        )
+        if self.request_timeout_seconds < longest_operation_timeout:
             errors.append(
-                "CHECKPOINT_BACKEND=postgres 时必须配置 DATABASE_URL"
+                "REQUEST_TIMEOUT_SECONDS不能小于SEARCH_TIMEOUT_SECONDS、"
+                "TASK_SUMMARY_TIMEOUT或REPORT_TIMEOUT"
             )
+
+        if self.retry_max_delay_seconds < self.retry_base_delay_seconds:
+            errors.append("RETRY_MAX_DELAY_SECONDS不能小于RETRY_BASE_DELAY_SECONDS")
 
         if errors:
             raise ValueError("；".join(errors))
@@ -242,11 +344,7 @@ class Configuration(BaseModel):
 
         if overrides:
             raw_values.update(
-                {
-                    key: value
-                    for key, value in overrides.items()
-                    if value is not None
-                }
+                {key: value for key, value in overrides.items() if value is not None}
             )
 
         return cls(**raw_values)

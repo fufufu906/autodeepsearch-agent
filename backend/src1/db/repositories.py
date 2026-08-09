@@ -27,24 +27,27 @@ from src1.persistence.models import (
 )
 
 ALLOWED_RUN_TRANSITIONS: dict[str, set[str]] = {
-    "created": {"created", "planning", "failed"},
-    "planning": {"planning", "researching", "interrupted", "failed"},
+    "created": {"created", "planning", "failed", "cancelled"},
+    "planning": {"planning", "researching", "interrupted", "failed", "cancelled"},
     "researching": {
         "researching",
         "reporting",
         "interrupted",
         "failed",
+        "cancelled",
     },
-    "reporting": {"reporting", "completed", "interrupted", "failed"},
+    "reporting": {"reporting", "completed", "interrupted", "failed", "cancelled"},
     "interrupted": {
         "interrupted",
         "planning",
         "researching",
         "reporting",
         "failed",
+        "cancelled",
     },
     "completed": {"completed"},
     "failed": {"failed"},
+    "cancelled": {"cancelled"},
 }
 
 
@@ -76,6 +79,7 @@ class ResearchRepository(Protocol):
         status: str,
         current_phase: str,
         error: str | None = None,
+        status_reason: str | None = None,
     ) -> None: ...
 
     async def upsert_subtask(
@@ -111,6 +115,16 @@ class ResearchRepository(Protocol):
         markdown: str,
         degraded: bool,
     ) -> None: ...
+
+    async def request_cancel(self, run_id: str) -> bool: ...
+
+    async def mark_cancelled(self, run_id: str) -> None: ...
+
+    async def is_cancel_requested(self, run_id: str) -> bool: ...
+
+    async def complete_run_with_report(
+        self, *, run_id: str, markdown: str, degraded: bool
+    ) -> bool: ...
 
     async def rebuild_projection_from_state(
         self,
@@ -203,6 +217,9 @@ class SQLAlchemyResearchRepository:
             status="created",
             current_phase="created",
             error=None,
+            status_reason=None,
+            cancel_requested_at=None,
+            cancelled_at=None,
             created_at=now,
             updated_at=now,
         )
@@ -219,6 +236,7 @@ class SQLAlchemyResearchRepository:
         status: str,
         current_phase: str,
         error: str | None = None,
+        status_reason: str | None = None,
     ) -> None:
         """Update a run while enforcing the frozen status transitions."""
         async with self._sessions.begin() as session:
@@ -236,7 +254,77 @@ class SQLAlchemyResearchRepository:
             current.status = status
             current.current_phase = current_phase
             current.error = error
+            current.status_reason = status_reason
             current.updated_at = _utc_now()
+
+    async def request_cancel(self, run_id: str) -> bool:
+        """Persist a user cancellation request exactly once."""
+        async with self._sessions.begin() as session:
+            run = await self._locked_run(session, run_id)
+            if run.status == "cancelled" or run.cancel_requested_at is not None:
+                return False
+            if run.status in {"completed", "failed"}:
+                raise ValueError(f"Research run is already terminal: {run.status}")
+            run.cancel_requested_at = _utc_now()
+            run.status_reason = "user_cancelled"
+            run.updated_at = _utc_now()
+            return True
+
+    async def mark_cancelled(self, run_id: str) -> None:
+        """Move a requested run to the cancelled terminal state idempotently."""
+        async with self._sessions.begin() as session:
+            run = await self._locked_run(session, run_id)
+            if run.status == "cancelled":
+                return
+            if run.status in {"completed", "failed"}:
+                raise ValueError(f"Research run is already terminal: {run.status}")
+            now = _utc_now()
+            run.cancel_requested_at = run.cancel_requested_at or now
+            run.cancelled_at = now
+            run.status = "cancelled"
+            run.status_reason = "user_cancelled"
+            run.error = None
+            run.updated_at = now
+            report = await session.get(ResearchReport, run_id)
+            if report is not None:
+                await session.delete(report)
+
+    async def is_cancel_requested(self, run_id: str) -> bool:
+        """Return whether cancellation was requested or completed."""
+        async with self._sessions() as session:
+            run = await session.get(ResearchRun, run_id)
+            if run is None:
+                raise KeyError(f"Research run not found: {run_id}")
+            return run.cancel_requested_at is not None or run.status == "cancelled"
+
+    async def complete_run_with_report(
+        self, *, run_id: str, markdown: str, degraded: bool
+    ) -> bool:
+        """Atomically publish a report unless cancellation won the race."""
+        async with self._sessions.begin() as session:
+            run = await self._locked_run(session, run_id)
+            if run.status == "cancelled" or run.cancel_requested_at is not None:
+                return False
+            if run.status == "failed":
+                raise ValueError("Cannot complete a failed research run")
+            await self._upsert_report_in_session(
+                session, run_id=run_id, markdown=markdown, degraded=degraded
+            )
+            run.status = "completed"
+            run.current_phase = "completed"
+            run.error = None
+            run.status_reason = None
+            run.updated_at = _utc_now()
+            return True
+
+    @staticmethod
+    async def _locked_run(session: AsyncSession, run_id: str) -> ResearchRun:
+        run = await session.scalar(
+            select(ResearchRun).where(ResearchRun.run_id == run_id).with_for_update()
+        )
+        if run is None:
+            raise KeyError(f"Research run not found: {run_id}")
+        return run
 
     async def upsert_subtask(
         self,
@@ -442,6 +530,8 @@ class SQLAlchemyResearchRepository:
             if checkpoint_status not in ALLOWED_RUN_TRANSITIONS:
                 raise ValueError(f"Invalid checkpoint run status: {checkpoint_status}")
 
+            if run.status == "cancelled" or run.cancel_requested_at is not None:
+                return
             if run.status not in {"completed", "failed"}:
                 run.status = checkpoint_status
                 run.current_phase = str(state["current_phase"])
@@ -608,6 +698,11 @@ def _run_record(item: ResearchRun) -> ResearchRunRecord:
         status=item.status,
         current_phase=item.current_phase,
         error=item.error,
+        status_reason=item.status_reason,
+        cancel_requested_at=(
+            _timestamp(item.cancel_requested_at) if item.cancel_requested_at else None
+        ),
+        cancelled_at=_timestamp(item.cancelled_at) if item.cancelled_at else None,
         created_at=_timestamp(item.created_at),
         updated_at=_timestamp(item.updated_at),
     )

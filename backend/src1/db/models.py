@@ -30,7 +30,7 @@ class ResearchRun(Base):
     __table_args__ = (
         CheckConstraint(
             "status IN ('created', 'planning', 'researching', 'reporting', "
-            "'completed', 'interrupted', 'failed')",
+            "'completed', 'interrupted', 'failed', 'cancelled')",
             name="valid_status",
         ),
         Index(
@@ -58,6 +58,13 @@ class ResearchRun(Base):
         default="created",
     )
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status_reason: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    cancel_requested_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    cancelled_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,

@@ -22,24 +22,27 @@ from src1.security import redact_sensitive_text
 
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 ALLOWED_RUN_TRANSITIONS: dict[str, set[str]] = {
-    "created": {"created", "planning", "failed"},
-    "planning": {"planning", "researching", "interrupted", "failed"},
+    "created": {"created", "planning", "failed", "cancelled"},
+    "planning": {"planning", "researching", "interrupted", "failed", "cancelled"},
     "researching": {
         "researching",
         "reporting",
         "interrupted",
         "failed",
+        "cancelled",
     },
-    "reporting": {"reporting", "completed", "interrupted", "failed"},
+    "reporting": {"reporting", "completed", "interrupted", "failed", "cancelled"},
     "interrupted": {
         "interrupted",
         "planning",
         "researching",
         "reporting",
         "failed",
+        "cancelled",
     },
     "completed": {"completed"},
     "failed": {"failed"},
+    "cancelled": {"cancelled"},
 }
 
 
@@ -58,9 +61,7 @@ class SQLiteResearchRepository:
 
     async def initialize(self) -> None:
         """Create the four minimal business tables and supporting indexes."""
-        await self._connection.executescript(
-            SCHEMA_PATH.read_text(encoding="utf-8")
-        )
+        await self._connection.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
         await self._connection.commit()
 
     async def create_run(
@@ -77,9 +78,10 @@ class SQLiteResearchRepository:
                 """
                 INSERT INTO research_runs (
                     run_id, thread_id, topic, status, current_phase,
-                    error, created_at, updated_at
+                    error, status_reason, cancel_requested_at, cancelled_at,
+                    created_at, updated_at
                 )
-                VALUES (?, ?, ?, 'created', 'created', NULL, ?, ?)
+                VALUES (?, ?, ?, 'created', 'created', NULL, NULL, NULL, NULL, ?, ?)
                 ON CONFLICT(run_id) DO NOTHING
                 """,
                 (run_id, thread_id, topic, now, now),
@@ -93,6 +95,7 @@ class SQLiteResearchRepository:
         status: str,
         current_phase: str,
         error: str | None = None,
+        status_reason: str | None = None,
     ) -> None:
         """Update a run while enforcing the frozen status transitions."""
         async with self._write_lock:
@@ -106,20 +109,118 @@ class SQLiteResearchRepository:
             current_status = str(current["status"])
             if status not in ALLOWED_RUN_TRANSITIONS[current_status]:
                 raise ValueError(
-                    f"Invalid research run transition: "
-                    f"{current_status} -> {status}"
+                    f"Invalid research run transition: {current_status} -> {status}"
                 )
             cursor = await self._connection.execute(
                 """
                 UPDATE research_runs
-                SET status = ?, current_phase = ?, error = ?, updated_at = ?
+                SET status = ?, current_phase = ?, error = ?, status_reason = ?,
+                    updated_at = ?
                 WHERE run_id = ?
                 """,
-                (status, current_phase, error, _utc_now(), run_id),
+                (status, current_phase, error, status_reason, _utc_now(), run_id),
             )
             await self._connection.commit()
         if cursor.rowcount != 1:  # pragma: no cover - defensive SQLite guard
             raise RuntimeError(f"Research run update failed: {run_id}")
+
+    async def request_cancel(self, run_id: str) -> bool:
+        """Persist a cancellation request exactly once."""
+        async with self._write_lock:
+            current = await self._fetch_run_for_update(run_id)
+            if current["status"] == "cancelled" or current["cancel_requested_at"]:
+                return False
+            if current["status"] in {"completed", "failed"}:
+                raise ValueError(
+                    f"Research run is already terminal: {current['status']}"
+                )
+            now = _utc_now()
+            await self._connection.execute(
+                """
+                UPDATE research_runs
+                SET cancel_requested_at = ?, status_reason = 'user_cancelled',
+                    updated_at = ?
+                WHERE run_id = ?
+                """,
+                (now, now, run_id),
+            )
+            await self._connection.commit()
+            return True
+
+    async def mark_cancelled(self, run_id: str) -> None:
+        """Move a run to cancelled and remove any raced report."""
+        async with self._write_lock:
+            current = await self._fetch_run_for_update(run_id)
+            if current["status"] == "cancelled":
+                return
+            if current["status"] in {"completed", "failed"}:
+                raise ValueError(
+                    f"Research run is already terminal: {current['status']}"
+                )
+            now = _utc_now()
+            await self._connection.execute(
+                """
+                UPDATE research_runs
+                SET status = 'cancelled', status_reason = 'user_cancelled',
+                    cancel_requested_at = COALESCE(cancel_requested_at, ?),
+                    cancelled_at = ?, error = NULL, updated_at = ?
+                WHERE run_id = ?
+                """,
+                (now, now, now, run_id),
+            )
+            await self._connection.execute(
+                "DELETE FROM research_reports WHERE run_id = ?", (run_id,)
+            )
+            await self._connection.commit()
+
+    async def is_cancel_requested(self, run_id: str) -> bool:
+        """Return whether a run has an explicit cancellation request."""
+        current = await self._fetch_run_for_update(run_id)
+        return bool(current["cancel_requested_at"] or current["status"] == "cancelled")
+
+    async def complete_run_with_report(
+        self, *, run_id: str, markdown: str, degraded: bool
+    ) -> bool:
+        """Atomically publish the final report unless cancellation won."""
+        async with self._write_lock:
+            current = await self._fetch_run_for_update(run_id)
+            if current["status"] == "cancelled" or current["cancel_requested_at"]:
+                return False
+            if current["status"] == "failed":
+                raise ValueError("Cannot complete a failed research run")
+            now = _utc_now()
+            await self._connection.execute(
+                """
+                INSERT INTO research_reports (
+                    run_id, markdown, degraded, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(run_id) DO UPDATE SET
+                    markdown = excluded.markdown,
+                    degraded = excluded.degraded,
+                    updated_at = excluded.updated_at
+                """,
+                (run_id, markdown, int(degraded), now, now),
+            )
+            await self._connection.execute(
+                """
+                UPDATE research_runs
+                SET status = 'completed', current_phase = 'completed', error = NULL,
+                    status_reason = NULL, updated_at = ?
+                WHERE run_id = ?
+                """,
+                (now, run_id),
+            )
+            await self._connection.commit()
+            return True
+
+    async def _fetch_run_for_update(self, run_id: str) -> aiosqlite.Row:
+        cursor = await self._connection.execute(
+            "SELECT * FROM research_runs WHERE run_id = ?", (run_id,)
+        )
+        row = await cursor.fetchone()
+        if row is None:
+            raise KeyError(f"Research run not found: {run_id}")
+        return row
 
     async def upsert_subtask(
         self,

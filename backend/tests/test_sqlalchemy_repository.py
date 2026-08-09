@@ -73,7 +73,7 @@ def test_legacy_sqlite_migration_preserves_rows(tmp_path) -> None:
             "PRAGMA foreign_key_check"
         ).fetchall()
 
-    assert revision == ("bd56b85993f1",)
+    assert revision == ("c4a8f21d6e03",)
     assert topic == ("Legacy topic",)
     assert foreign_key_errors == []
 

@@ -23,6 +23,7 @@ RunStatus = Literal[
     "completed",
     "interrupted",
     "failed",
+    "cancelled",
 ]
 CurrentPhase = Literal[
     "created",

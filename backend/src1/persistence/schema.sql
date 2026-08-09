@@ -7,11 +7,14 @@ CREATE TABLE IF NOT EXISTS research_runs (
     status TEXT NOT NULL CHECK (
         status IN (
             'created', 'planning', 'researching', 'reporting',
-            'completed', 'interrupted', 'failed'
+            'completed', 'interrupted', 'failed', 'cancelled'
         )
     ),
     current_phase TEXT NOT NULL,
     error TEXT,
+    status_reason TEXT,
+    cancel_requested_at TEXT,
+    cancelled_at TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );

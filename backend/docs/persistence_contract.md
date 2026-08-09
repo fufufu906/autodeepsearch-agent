@@ -1,22 +1,29 @@
 # Research Persistence Contract
 
-- Contract version: 1.0
+- Contract version: 2.1
 - Status: Frozen
-- Frozen date: 2026-07-27
-- Scope: SQLite persistence design validation
+- Frozen date: 2026-08-08
+- Scope: Persistence, concurrency, timeout and cancellation semantics
 - Owner: AutoDeepSearch Agent
 
 ## 1. Purpose
 
-本文档冻结研究任务持久化第一阶段的核心设计。
+本文档冻结研究任务持久化以及第五阶段并发、超时和取消治理的核心设计。
 
-第一阶段目标：
+核心目标：
 
 1. 为每次研究任务生成稳定业务标识；
 2. 使用 LangGraph Checkpointer 保存工作流状态；
 3. 支持进程中断后的恢复；
 4. 支持研究任务、子任务、来源和最终报告查询；
-5. 验证设计后再迁移到 PostgreSQL、SQLAlchemy 和 Alembic。
+5. 保持 SQLite/PostgreSQL Checkpointer 与业务投影的所有权边界稳定。
+
+第五阶段在不改变标识与 Checkpointer 所有权边界的前提下，增加：
+
+1. 单次研究与进程级并发限制；
+2. 请求级和外部调用级超时；
+3. 可审计、幂等的用户取消；
+4. 明确的重试边界和部分失败语义。
 
 本阶段不实现用户、权限、工作空间、计费、标签和报告版本管理。
 
@@ -90,6 +97,7 @@ thread_id = run_id
 - `completed`
 - `interrupted`
 - `failed`
+- `cancelled`
 
 ### 3.1 Normal transitions
 
@@ -106,6 +114,7 @@ created
 ```text
 created
 → failed
+→ cancelled
 
 planning
 → interrupted
@@ -121,6 +130,19 @@ reporting
 ```
 
 `planning`、`researching` 和 `reporting` 均可直接转换为 `failed`。
+
+用户取消转换：
+
+```text
+planning → cancelled
+researching → cancelled
+reporting → cancelled
+interrupted → cancelled
+cancelled → cancelled
+```
+
+允许 `created → cancelled`，避免客户端在拿到 `X-Run-ID` 后、Graph 进入
+`planning` 前发出的合法取消请求落入竞态窗口。
 
 ### 3.3 Resume transitions
 
@@ -138,8 +160,13 @@ reporting
 
 - `completed`
 - `failed`
+- `cancelled`
 
 终态任务不能继续执行。如果需要重新执行，必须创建新的 `run_id`。
+
+- `completed`：已生成并保存最终报告，不表示所有子任务都成功；
+- `failed`：任务不可恢复，或者全部子任务失败；
+- `cancelled`：用户明确要求终止任务。
 
 ### 3.5 interrupted
 
@@ -148,9 +175,11 @@ reporting
 1. 任务尚未进入终态；
 2. 存在可读取的 checkpoint；
 3. checkpoint 包含可以继续执行的 `next` 节点或 pending task；
-4. 中断原因是进程退出、客户端断开、临时服务异常或主动暂停。
+4. 中断原因是进程退出、客户端断开、请求超时或临时服务异常。
 
 没有可恢复 checkpoint 时不能标记为 `interrupted`，应标记为 `failed`。
+
+`interrupted` 是可恢复状态。用户主动取消不得记为 `interrupted`。
 
 ### 3.6 failed
 
@@ -161,6 +190,59 @@ reporting
 3. checkpoint 不存在或损坏；
 4. 数据无法反序列化；
 5. 已确认无法继续执行的 provider 错误。
+
+所有子任务均失败时，运行状态为 `failed`，但允许保存一份诊断报告。
+
+### 3.7 cancelled
+
+`cancelled` 只表示用户明确发起的取消，不用于客户端意外断开、请求超时或
+应用进程退出。
+
+规则：
+
+1. 用户取消优先于 `interrupted`；
+2. 用户取消后即使 checkpoint 存在，也不能恢复；
+3. `cancelled` 是终态；
+4. 重复取消必须幂等；
+5. 进入 `cancelled` 后不得继续写入或覆盖最终报告；
+6. 重新研究必须创建新的 `run_id`；
+7. `cancel_requested_at` 记录收到取消请求的 UTC 时间；
+8. `cancelled_at` 记录任务正式进入 `cancelled` 的 UTC 时间。
+
+### 3.8 Structured status reasons
+
+状态本身不能区分 SSE 断开和请求超时，因为两者都映射为
+`interrupted`。`research_runs.status_reason` 保存稳定、机器可读的原因代码。
+
+第一版允许：
+
+- `sse_disconnect`
+- `request_timeout`
+- `user_cancelled`
+- `all_tasks_failed`
+- `provider_unavailable`
+- `checkpoint_unavailable`
+- `application_shutdown`
+- `unknown`
+
+`status_reason` 不保存动态异常文本；具体异常继续写入经过脱敏和长度限制的
+`error` 字段。
+
+### 3.9 Outcome matrix
+
+| 场景 | 任务状态 | status_reason | 报告 | 是否可恢复 |
+|---|---|---|---|---|
+| SSE意外断开 | `interrupted` | `sse_disconnect` | 不要求 | 是 |
+| 整体请求超时 | `interrupted` | `request_timeout` | 保留已有内容 | 是 |
+| 用户主动取消 | `cancelled` | `user_cancelled` | 不再生成 | 否 |
+| 单个子任务超时 | 主任务继续 | 不修改 | 子任务为 `error` | 不需要 |
+| 所有子任务失败 | `failed` | `all_tasks_failed` | 可保存诊断报告 | 否 |
+| 部分子任务失败 | `completed` | 空 | `degraded=true` | 已完成 |
+| Reporter失败但降级报告成功 | `completed` | 空 | `degraded=true` | 已完成 |
+| Reporter和降级报告均失败 | `failed` | 对应错误原因 | 无 | 否 |
+
+只要存在 `skipped`、`error` 或使用 fallback report，最终报告必须设置
+`degraded=true`。
 
 ## 4. Current Phase Contract
 
@@ -185,6 +267,7 @@ reporting
 | `completed` | `completed` |
 | `interrupted` | 中断前的阶段 |
 | `failed` | 失败发生的阶段 |
+| `cancelled` | 取消发生时的阶段 |
 
 `current_phase` 用于诊断，不作为状态机主键。
 
@@ -204,6 +287,9 @@ reporting
 | `status` | TEXT | NOT NULL |
 | `current_phase` | TEXT | NULL |
 | `error` | TEXT | NULL |
+| `status_reason` | TEXT | NULL，结构化状态原因 |
+| `cancel_requested_at` | TEXT | NULL，UTC |
+| `cancelled_at` | TEXT | NULL，UTC |
 | `created_at` | TEXT | NOT NULL, UTC |
 | `updated_at` | TEXT | NOT NULL, UTC |
 
@@ -212,8 +298,11 @@ reporting
 1. 一行代表一次研究任务；
 2. `run_id` 创建后不可修改；
 3. `thread_id` 创建后不可修改；
-4. `completed` 和 `failed` 不可转换为其他状态；
+4. `completed`、`failed` 和 `cancelled` 不可转换为其他状态；
 5. `error` 不得保存 API Key、请求头或完整凭据。
+6. `status_reason` 只保存契约列出的稳定原因代码；
+7. `cancelled` 必须同时具有 `cancel_requested_at` 和 `cancelled_at`；
+8. `interrupted` 不得写入 `cancelled_at`。
 
 ### 5.2 research_subtasks
 
@@ -330,7 +419,7 @@ LangGraph checkpoint
 
 ## 8. Explicit Non-goals
 
-第一阶段不实现：
+当前契约不实现：
 
 - 用户表；
 - 权限表；
@@ -340,11 +429,11 @@ LangGraph checkpoint
 - 报告版本表；
 - 完整 SSE 事件存储；
 - 完整网页正文存储；
-- SQLAlchemy；
-- Alembic；
-- PostgreSQL；
 - 多租户；
 - 多进程 SQLite 写入。
+- Redis；
+- 分布式任务队列；
+- 跨进程 Semaphore 和取消信号。
 
 ## 9. Scenario Review
 
@@ -423,8 +512,10 @@ GET /research/runs
 - [x] `checkpoint_id` 定义无歧义；
 - [x] 第一阶段 `thread_id` 等于 `run_id`；
 - [x] 状态流转完整；
-- [x] `completed` 和 `failed` 为终态；
+- [x] `completed`、`failed` 和 `cancelled` 为终态；
 - [x] `interrupted` 必须具有可恢复 checkpoint；
+- [x] 用户取消与 SSE 断开、请求超时语义分离；
+- [x] 部分子任务失败允许生成降级报告；
 - [x] 四张业务表职责无重叠；
 - [x] 未设计额外业务表；
 - [x] Checkpointer 表完全由 LangGraph 管理；

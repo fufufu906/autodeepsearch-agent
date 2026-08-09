@@ -45,6 +45,7 @@ from src1.prompts import (
     task_summarizer_instructions,
     todo_planner_instructions,
 )
+from src1.runtime import ConcurrencyController, RunManager
 from src1.security import redact_sensitive_text
 from src1.service.planner import PlanningService
 from src1.service.reporter import ReportingService
@@ -168,9 +169,7 @@ def _make_initial_state(
     thread_id: str,
 ) -> SummaryState:
     if run_id != thread_id:
-        raise ValueError(
-            "SQLite validation stage requires thread_id == run_id"
-        )
+        raise ValueError("SQLite validation stage requires thread_id == run_id")
     return {
         "run_id": run_id,
         "thread_id": thread_id,
@@ -200,11 +199,19 @@ class DeepResearchAgent:
         config: Configuration | None = None,
         checkpointer: BaseCheckpointSaver | None = None,
         repository: ResearchRepository | None = None,
+        concurrency_controller: ConcurrencyController | None = None,
+        run_manager: RunManager | None = None,
     ) -> None:
         """Initialize services and compile the graph with an optional saver."""
         self.config = config or Configuration.from_env()
         self.checkpointer = checkpointer
         self.repository = repository
+        self.concurrency_controller = concurrency_controller or ConcurrencyController(
+            global_search_limit=self.config.global_search_concurrency,
+            global_llm_limit=self.config.global_llm_concurrency,
+            acquire_timeout_seconds=(self.config.resource_acquire_timeout_seconds),
+        )
+        self.run_manager = run_manager or RunManager()
         self.llm = self._init_llm()
         self.note_tool = (
             NoteTool(workspace=self.config.notes_workspace)
@@ -375,6 +382,26 @@ class DeepResearchAgent:
             secrets=[self.config.llm_api_key],
         )
 
+    def _concurrency_controls(self) -> ConcurrencyController:
+        """Return injected controls or lazily support lightweight test agents."""
+        controller = getattr(self, "concurrency_controller", None)
+        if controller is None:
+            controller = ConcurrencyController(
+                global_search_limit=self.config.global_search_concurrency,
+                global_llm_limit=self.config.global_llm_concurrency,
+                acquire_timeout_seconds=(self.config.resource_acquire_timeout_seconds),
+            )
+            self.concurrency_controller = controller
+        return controller
+
+    def _run_registry(self) -> RunManager:
+        """Return the injected run registry or create a compatibility registry."""
+        manager = getattr(self, "run_manager", None)
+        if manager is None:
+            manager = RunManager()
+            self.run_manager = manager
+        return manager
+
     # ── note persistence (unchanged) ──────────────────────────────────────
     def _persist_final_report(
         self, state: SummaryState, report: str
@@ -485,9 +512,7 @@ class DeepResearchAgent:
         thread_id: str,
     ) -> SummaryStateOutput:
         """Run one research workflow synchronously."""
-        return asyncio.run(
-            self.arun(topic, run_id=run_id, thread_id=thread_id)
-        )
+        return asyncio.run(self.arun(topic, run_id=run_id, thread_id=thread_id))
 
     async def arun(
         self,
@@ -497,14 +522,20 @@ class DeepResearchAgent:
         thread_id: str,
     ) -> SummaryStateOutput:
         """Run one research workflow asynchronously."""
-        initial = _make_initial_state(
-            topic,
-            run_id=run_id,
-            thread_id=thread_id,
-        )
-        runtime_config = self._runtime_config(thread_id)
-
-        final = await self.graph.ainvoke(initial, config=runtime_config)
+        async with self._run_registry().run_scope(
+            run_id,
+            task_limit=self.config.run_task_concurrency,
+        ):
+            initial = _make_initial_state(
+                topic,
+                run_id=run_id,
+                thread_id=thread_id,
+            )
+            runtime_config = self._runtime_config(thread_id)
+            final = await self.graph.ainvoke(
+                initial,
+                config=runtime_config,
+            )
 
         return SummaryStateOutput(
             run_id=run_id,
@@ -522,41 +553,45 @@ class DeepResearchAgent:
         thread_id: str,
     ) -> AsyncIterator[dict[str, Any]]:
         """Stream events from one research workflow."""
-        initial = _make_initial_state(
-            topic,
-            run_id=run_id,
-            thread_id=thread_id,
-        )
-        runtime_config = self._runtime_config(thread_id)
-        if runtime_config is None:
-            raise ValueError("checkpointer is required for streaming runs")
-
-        await self.graph.aupdate_state(
-            runtime_config,
-            initial,
-            as_node=START,
-        )
-        yield {
-            "types": "run_created",
-            "run_id": run_id,
-            "thread_id": thread_id,
-            "status": "created",
-        }
-        yield {
-            "types": "status",
-            "message": "初始化研究流程",
-            "run_id": run_id,
-        }
-        async for mode, chunk in self.graph.astream(  # type: ignore
-            None,
-            config=runtime_config,
-            stream_mode=["custom"],
+        async with self._run_registry().run_scope(
+            run_id,
+            task_limit=self.config.run_task_concurrency,
         ):
-            if mode == "custom":
-                inner = chunk.get("sse")
-                if inner is not None:
-                    inner.setdefault("run_id", run_id)
-                    yield inner
+            initial = _make_initial_state(
+                topic,
+                run_id=run_id,
+                thread_id=thread_id,
+            )
+            runtime_config = self._runtime_config(thread_id)
+            if runtime_config is None:
+                raise ValueError("checkpointer is required for streaming runs")
+
+            await self.graph.aupdate_state(
+                runtime_config,
+                initial,
+                as_node=START,
+            )
+            yield {
+                "types": "run_created",
+                "run_id": run_id,
+                "thread_id": thread_id,
+                "status": "created",
+            }
+            yield {
+                "types": "status",
+                "message": "初始化研究流程",
+                "run_id": run_id,
+            }
+            async for mode, chunk in self.graph.astream(  # type: ignore
+                None,
+                config=runtime_config,
+                stream_mode=["custom"],
+            ):
+                if mode == "custom":
+                    inner = chunk.get("sse")
+                    if inner is not None:
+                        inner.setdefault("run_id", run_id)
+                        yield inner
 
     async def aget_run_state(self, thread_id: str) -> Any:
         """Return the latest checkpoint snapshot for a thread."""
@@ -590,38 +625,41 @@ class DeepResearchAgent:
     ) -> AsyncIterator[dict[str, Any]]:
         """Resume a persisted run from its latest checkpoint."""
         if run_id != thread_id:
-            raise ValueError(
-                "SQLite validation stage requires thread_id == run_id"
-            )
+            raise ValueError("SQLite validation stage requires thread_id == run_id")
         runtime_config = self._runtime_config(thread_id)
         if runtime_config is None:
             raise ValueError("checkpointer is required to resume a run")
 
-        yield {
-            "types": "run_resumed",
-            "run_id": run_id,
-            "thread_id": thread_id,
-        }
-        async for mode, chunk in self.graph.astream(  # type: ignore
-            None,
-            config=runtime_config,
-            stream_mode=["custom"],
+        async with self._run_registry().run_scope(
+            run_id,
+            task_limit=self.config.run_task_concurrency,
         ):
-            if mode == "custom":
-                inner = chunk.get("sse")
-                if inner is not None:
-                    inner.setdefault("run_id", run_id)
-                    yield inner
+            yield {
+                "types": "run_resumed",
+                "run_id": run_id,
+                "thread_id": thread_id,
+            }
+            async for mode, chunk in self.graph.astream(  # type: ignore
+                None,
+                config=runtime_config,
+                stream_mode=["custom"],
+            ):
+                if mode == "custom":
+                    inner = chunk.get("sse")
+                    if inner is not None:
+                        inner.setdefault("run_id", run_id)
+                        yield inner
 
     def _runtime_config(self, thread_id: str | None) -> dict[str, Any] | None:
         """Build the LangGraph config required by a persistent run."""
         if self.checkpointer is None:
             return None
         if not thread_id:
-            raise ValueError(
-                "thread_id is required when checkpointer is enabled"
-            )
-        return {"configurable": {"thread_id": thread_id}}
+            raise ValueError("thread_id is required when checkpointer is enabled")
+        return {
+            "configurable": {"thread_id": thread_id},
+            "max_concurrency": self.config.run_task_concurrency,
+        }
 
     # ── graph construction ────────────────────────────────────────────────
     def _build_graph(
@@ -717,7 +755,11 @@ class DeepResearchAgent:
         writer = get_stream_writer()
         s = cast(Any, _StateProxy(state))  # type: ignore
 
-        todo_items = await asyncio.to_thread(self.Planner.plan_todo_list, s)
+        async with self._concurrency_controls().llm_slot():
+            todo_items = await asyncio.to_thread(
+                self.Planner.plan_todo_list,
+                s,
+            )
         self._drain_tool_events(state, step=0)
 
         if not todo_items:
@@ -856,9 +898,22 @@ class DeepResearchAgent:
                 )
 
             try:
-                search_result, notices, answer_text, backend = await asyncio.to_thread(
-                    _safe_search
+                run_id = state.get("run_id")
+                if not run_id:
+                    raise ValueError(
+                        "run_id is required for search concurrency control"
+                    )
+                run_resources = await self._run_registry().get_or_create(
+                    run_id,
+                    task_limit=self.config.run_task_concurrency,
                 )
+                async with self._concurrency_controls().search_slot(run_resources):
+                    (
+                        search_result,
+                        notices,
+                        answer_text,
+                        backend,
+                    ) = await asyncio.to_thread(_safe_search)
             except Exception as exc:
                 logger.error("Task %d search failed after retries: %s", task.id, exc)
                 search_result, notices, answer_text, backend = (
@@ -1024,6 +1079,26 @@ class DeepResearchAgent:
         self,
         state: SummaryState,
     ) -> dict[str, Any]:
+        """Bound a fan-out summary by per-run and process-wide limits."""
+        artifact = state["_search_artifact"]
+        if artifact["skip_summary"]:
+            return await self._execute_summarize_task_node(state)
+
+        run_id = state.get("run_id")
+        if not run_id:
+            raise ValueError("run_id is required for summary concurrency control")
+        run_resources = await self._run_registry().get_or_create(
+            run_id,
+            task_limit=self.config.run_task_concurrency,
+        )
+        async with self._concurrency_controls().task_llm_slot(run_resources):
+            return await self._execute_summarize_task_node(state)
+
+    async def _execute_summarize_task_node(
+        self,
+        state: SummaryState,
+    ) -> dict[str, Any]:
+        """Stream and persist one summary after capacity is acquired."""
         writer = get_stream_writer()
         artifact = state["_search_artifact"]
         task = TodoItem(**artifact["task"])
@@ -1132,8 +1207,7 @@ class DeepResearchAgent:
                         "types": "task_summary_chunk",
                         "task_id": task.id,
                         "content": (
-                            "\n\n[AI 生成摘要时发生错误: "
-                            f"{safe_summary_error}]"
+                            f"\n\n[AI 生成摘要时发生错误: {safe_summary_error}]"
                         ),
                         "step": step,
                         "note_id": task.note_id,
@@ -1171,10 +1245,11 @@ class DeepResearchAgent:
         report_degraded = False
 
         try:
-            report = await asyncio.wait_for(
-                asyncio.to_thread(self.reporting.generate_report, s),
-                timeout=self.config.report_timeout,
-            )
+            async with self._concurrency_controls().llm_slot():
+                report = await asyncio.wait_for(
+                    asyncio.to_thread(self.reporting.generate_report, s),
+                    timeout=self.config.report_timeout,
+                )
         except Exception as exc:
             logger.exception("Final report generation failed: %s", exc)
             safe_error = RuntimeError(self._redact(exc))
@@ -1209,23 +1284,20 @@ class DeepResearchAgent:
             for event in self._drain_tool_events(state, step=final_step):
                 writer({"sse": event})
 
-            note_event = self._persist_final_report(state, report)
-            if note_event:
-                writer({"sse": note_event})
-
             repository = getattr(self, "repository", None)
             run_id = state.get("run_id")
             if repository is not None and run_id:
-                await repository.upsert_report(
+                completed = await repository.complete_run_with_report(
                     run_id=run_id,
                     markdown=report,
                     degraded=report_degraded,
                 )
-                await repository.update_run_status(
-                    run_id=run_id,
-                    status="completed",
-                    current_phase="completed",
-                )
+                if not completed:
+                    raise asyncio.CancelledError
+
+            note_event = self._persist_final_report(state, report)
+            if note_event:
+                writer({"sse": note_event})
 
             writer(
                 {

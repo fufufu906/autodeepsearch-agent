@@ -13,6 +13,9 @@ class ResearchRunRecord:
     status: str
     current_phase: str
     error: str | None
+    status_reason: str | None
+    cancel_requested_at: str | None
+    cancelled_at: str | None
     created_at: str
     updated_at: str
 

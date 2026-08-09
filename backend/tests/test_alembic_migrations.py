@@ -58,6 +58,14 @@ def _assert_business_schema(database_url: str) -> None:
     try:
         inspector = inspect(engine)
         assert BUSINESS_TABLES <= set(inspector.get_table_names())
+        run_columns = {
+            column["name"] for column in inspector.get_columns("research_runs")
+        }
+        assert {
+            "status_reason",
+            "cancel_requested_at",
+            "cancelled_at",
+        } <= run_columns
         for table_name, expected in EXPECTED_INDEXES.items():
             actual = {
                 index["name"]
@@ -97,13 +105,17 @@ def test_sqlite_upgrade_downgrade_upgrade_round_trip(tmp_path: Path) -> None:
 
     _run_alembic(async_url, "downgrade", "-1")
     with closing(sqlite3.connect(database_path)) as connection:
-        remaining = {
+        remaining_columns = {
+            row[1] for row in connection.execute("PRAGMA table_info(research_runs)")
+        }
+        remaining_tables = {
             row[0]
             for row in connection.execute(
                 "SELECT name FROM sqlite_master WHERE type = 'table'"
             )
         }
-    assert BUSINESS_TABLES.isdisjoint(remaining)
+    assert "cancel_requested_at" not in remaining_columns
+    assert BUSINESS_TABLES <= remaining_tables
 
     _run_alembic(async_url, "upgrade", "head")
     _assert_business_schema(sync_url)

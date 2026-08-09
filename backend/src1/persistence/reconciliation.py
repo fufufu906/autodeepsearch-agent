@@ -17,6 +17,7 @@ RUN_STATUSES = {
     "completed",
     "interrupted",
     "failed",
+    "cancelled",
 }
 CURRENT_PHASES = {
     "created",
@@ -58,6 +59,8 @@ class ProjectionReconciler:
         """Rebuild one projection, returning false when no safe state exists."""
         run = await self._repository.get_run(run_id)
         if run is None:
+            return False
+        if run.status == "cancelled" or run.cancel_requested_at is not None:
             return False
 
         snapshot = await self._state_reader.aget_run_state(run.thread_id)

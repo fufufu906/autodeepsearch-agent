@@ -32,6 +32,14 @@ from src1.persistence import (
     open_checkpointer,
 )
 from src1.persistence.reconciliation import ProjectionReconciler
+from src1.runtime import (
+    ConcurrencyController,
+    ResearchRequestTimeout,
+    RunManager,
+    create_deadline,
+    iterate_until_deadline,
+    wait_until_deadline,
+)
 from src1.security import redact_sensitive_text
 
 # 添加控制台日志处理程序
@@ -84,6 +92,7 @@ RunStatusValue = Literal[
     "completed",
     "interrupted",
     "failed",
+    "cancelled",
 ]
 
 
@@ -96,6 +105,9 @@ class RunListItem(BaseModel):
     status: RunStatusValue
     current_phase: str
     error: str | None
+    status_reason: str | None
+    cancel_requested_at: str | None
+    cancelled_at: str | None
     created_at: str
     updated_at: str
 
@@ -159,6 +171,16 @@ class CheckpointHistoryResponse(BaseModel):
     run_id: str
     thread_id: str
     items: list[CheckpointHistoryItem]
+
+
+class CancelRunResponse(BaseModel):
+    """Describe the durable result of a cancellation request."""
+
+    run_id: str
+    thread_id: str
+    status: RunStatusValue
+    cancel_requested_at: str | None
+    cancelled_at: str | None
 
 
 def _serialize_todo_item(item: Any) -> dict[str, Any]:
@@ -256,11 +278,15 @@ async def _mark_stream_interrupted(
     error: Exception,
     config: Configuration,
     agent: Any | None = None,
-) -> None:
-    """Mark a recoverable started run interrupted, otherwise failed."""
+) -> str | None:
+    """Mark a recoverable started run interrupted and return its status."""
     run = await repository.get_run(run_id)
-    if run is None or run.status in {"completed", "failed"}:
-        return
+    if (
+        run is None
+        or run.status in {"completed", "failed", "cancelled"}
+        or run.cancel_requested_at is not None
+    ):
+        return run.status if run is not None else None
     recoverable = False
     if agent is not None and hasattr(agent, "aget_run_state"):
         try:
@@ -268,25 +294,39 @@ async def _mark_stream_interrupted(
             recoverable = bool(snapshot.created_at and snapshot.next)
         except Exception:
             recoverable = False
-    target_status = "interrupted" if recoverable else "failed"
+    target_status = (
+        "interrupted"
+        if recoverable
+        and run.status in {"planning", "researching", "reporting", "interrupted"}
+        else "failed"
+    )
     await repository.update_run_status(
         run_id=run_id,
         status=target_status,
         current_phase=run.current_phase,
         error=_safe_persistence_error(error, config),
+        status_reason=(
+            "request_timeout"
+            if isinstance(error, ResearchRequestTimeout)
+            else "sse_disconnect"
+            if isinstance(error, asyncio.CancelledError)
+            else "unknown"
+        ),
     )
+    return target_status
 
 
 def _safe_persistence_error(
     error: Exception,
     config: Configuration,
 ) -> str:
-    """Redact likely credentials and bound persisted error text."""
+    """Redact credentials and preserve a stable error classification."""
     message = redact_sensitive_text(
         error,
         secrets=[config.llm_api_key],
     )
-    return f"{type(error).__name__}: {message}"[:2_000]
+    error_code = getattr(error, "code", type(error).__name__)
+    return f"{error_code}: {message}"[:2_000]
 
 
 def create_app() -> FastAPI:
@@ -328,9 +368,17 @@ def create_app() -> FastAPI:
             open_checkpointer(config) as checkpointer,
             open_repository(config) as repository,
         ):
+            concurrency_controller = ConcurrencyController(
+                global_search_limit=config.global_search_concurrency,
+                global_llm_limit=config.global_llm_concurrency,
+                acquire_timeout_seconds=(config.resource_acquire_timeout_seconds),
+            )
+            run_manager = RunManager()
             application.state.configuration = config
             application.state.checkpointer = checkpointer
             application.state.repository = repository
+            application.state.concurrency_controller = concurrency_controller
+            application.state.run_manager = run_manager
             application.state.active_run_ids = set()
             application.state.resume_claims = set()
             application.state.resume_claim_lock = asyncio.Lock()
@@ -343,18 +391,26 @@ def create_app() -> FastAPI:
                 "Research repository ready: backend={}",
                 ("configured" if config.business_database_url else "sqlite"),
             )
-            await reconcile_startup_runs(application)
-            yield
+            try:
+                await reconcile_startup_runs(application)
+                yield
+            finally:
+                await run_manager.close()
 
     app = FastAPI(title="auto deepsearch", lifespan=lifespan)
 
     def build_agent(config: Configuration | None = None) -> DeepResearchAgent:
         """Create an Agent bound to the lifespan-owned persistence handles."""
-        return DeepResearchAgent(
+        agent = DeepResearchAgent(
             config=config or app.state.configuration,
             checkpointer=app.state.checkpointer,
             repository=app.state.repository,
         )
+        # Assign after construction so lightweight test doubles that implement
+        # the historical constructor remain compatible with the app factory.
+        agent.concurrency_controller = app.state.concurrency_controller
+        agent.run_manager = app.state.run_manager
+        return agent
 
     async def reconcile_one(
         run_id: str,
@@ -464,6 +520,7 @@ def create_app() -> FastAPI:
         run_id = str(uuid4())
         thread_id = run_id
         run_created = False
+        owner_task: asyncio.Task[Any] | None = None
         try:
             config = _build_config(app.state.configuration, payload)
             await app.state.repository.create_run(
@@ -473,12 +530,61 @@ def create_app() -> FastAPI:
             )
             run_created = True
             app.state.active_run_ids.add(run_id)
+            owner_task = asyncio.current_task()
+            await app.state.run_manager.bind_owner_task(run_id, owner_task)
             agent = build_agent(config)
-            result = await agent.arun(
-                payload.topic,
+            timeout_seconds = config.request_timeout_seconds
+            deadline = create_deadline(timeout_seconds)
+            result = await wait_until_deadline(
+                agent.arun(
+                    payload.topic,
+                    run_id=run_id,
+                    thread_id=thread_id,
+                ),
+                deadline=deadline,
                 run_id=run_id,
-                thread_id=thread_id,
+                timeout_seconds=timeout_seconds,
             )
+        except asyncio.CancelledError as exc:
+            if run_created and await app.state.repository.is_cancel_requested(run_id):
+                await asyncio.shield(app.state.repository.mark_cancelled(run_id))
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "code": "user_cancelled",
+                        "message": "Research run was cancelled by the user",
+                        "run_id": run_id,
+                        "thread_id": thread_id,
+                        "status": "cancelled",
+                        "recoverable": False,
+                    },
+                ) from exc
+            raise
+        except ResearchRequestTimeout as exc:
+            target_status = await asyncio.shield(
+                _mark_stream_interrupted(
+                    app.state.repository,
+                    run_id=run_id,
+                    error=exc,
+                    config=config,
+                    agent=agent,
+                )
+            )
+            raise HTTPException(
+                status_code=504,
+                detail={
+                    "code": exc.code,
+                    "message": str(exc),
+                    "run_id": run_id,
+                    "thread_id": thread_id,
+                    "status": target_status,
+                    "recoverable": target_status == "interrupted",
+                },
+                headers={
+                    "X-Run-ID": run_id,
+                    "X-Thread-ID": thread_id,
+                },
+            ) from exc
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
         except Exception as e:
@@ -492,6 +598,8 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=500, detail=str(e))
         finally:
             app.state.active_run_ids.discard(run_id)
+            if owner_task is not None:
+                await app.state.run_manager.unbind_owner_task(run_id, owner_task)
 
         todo_payload = [_serialize_todo_item(item) for item in result.todo_items]
         response.headers["X-Run-ID"] = run_id
@@ -521,19 +629,51 @@ def create_app() -> FastAPI:
         async def event_iterator() -> AsyncIterator[str]:
             done_sent = False
             client_cancelled = False
+            owner_task = asyncio.current_task()
+            timeout_seconds = config.request_timeout_seconds
+            deadline = create_deadline(timeout_seconds)
             app.state.active_run_ids.add(run_id)
+            await app.state.run_manager.bind_owner_task(run_id, owner_task)
             try:
-                async for event in agent.run_stream(
-                    payload.topic,
+                async for event in iterate_until_deadline(
+                    agent.run_stream(
+                        payload.topic,
+                        run_id=run_id,
+                        thread_id=thread_id,
+                    ),
+                    deadline=deadline,
                     run_id=run_id,
-                    thread_id=thread_id,
+                    timeout_seconds=timeout_seconds,
                 ):
                     if event.get("types") == "done":
                         done_sent = True
                     yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
             except asyncio.CancelledError as exc:
-                client_cancelled = True
-                await asyncio.shield(
+                if await app.state.repository.is_cancel_requested(run_id):
+                    await asyncio.shield(app.state.repository.mark_cancelled(run_id))
+                    cancelled_payload = {
+                        "types": "cancelled",
+                        "code": "user_cancelled",
+                        "run_id": run_id,
+                        "thread_id": thread_id,
+                        "status": "cancelled",
+                        "recoverable": False,
+                    }
+                    yield f"data: {json.dumps(cancelled_payload, ensure_ascii=False)}\n\n"
+                else:
+                    client_cancelled = True
+                    await asyncio.shield(
+                        _mark_stream_interrupted(
+                            app.state.repository,
+                            run_id=run_id,
+                            error=exc,
+                            config=config,
+                            agent=agent,
+                        )
+                    )
+                    raise
+            except ResearchRequestTimeout as exc:
+                target_status = await asyncio.shield(
                     _mark_stream_interrupted(
                         app.state.repository,
                         run_id=run_id,
@@ -542,7 +682,16 @@ def create_app() -> FastAPI:
                         agent=agent,
                     )
                 )
-                raise
+                error_payload = {
+                    "types": "error",
+                    "code": exc.code,
+                    "detail": _safe_persistence_error(exc, config),
+                    "run_id": run_id,
+                    "thread_id": thread_id,
+                    "status": target_status,
+                    "recoverable": target_status == "interrupted",
+                }
+                yield f"data: {json.dumps(error_payload, ensure_ascii=False)}\n\n"
             except Exception as exc:  # pragma: no cover - defensive guardrail
                 logger.exception("Streaming research failed")
                 await _mark_stream_interrupted(
@@ -559,6 +708,7 @@ def create_app() -> FastAPI:
                 yield f"data: {json.dumps(error_payload, ensure_ascii=False)}\n\n"
             finally:
                 app.state.active_run_ids.discard(run_id)
+                await app.state.run_manager.unbind_owner_task(run_id, owner_task)
                 if not done_sent and not client_cancelled:
                     done_payload = {"types": "done"}
                     yield f"data: {json.dumps(done_payload, ensure_ascii=False)}\n\n"
@@ -735,18 +885,62 @@ def create_app() -> FastAPI:
             items=items,
         )
 
+    @app.post(
+        "/research/runs/{run_id}/cancel",
+        response_model=CancelRunResponse,
+    )
+    async def cancel_research_run(
+        run_id: UUID,
+        response: Response,
+    ) -> CancelRunResponse:
+        identifier = str(run_id)
+        run = await app.state.repository.get_run(identifier)
+        if run is None:
+            raise HTTPException(status_code=404, detail="Research run not found")
+        if run.status in {"completed", "failed"}:
+            raise HTTPException(
+                status_code=409,
+                detail="Research run is already terminal",
+            )
+        if run.status == "cancelled":
+            response.status_code = 200
+        else:
+            try:
+                first_request = await app.state.repository.request_cancel(identifier)
+            except ValueError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            active = await app.state.run_manager.cancel_run(identifier)
+            if not active:
+                await app.state.repository.mark_cancelled(identifier)
+            response.status_code = 202 if first_request else 200
+        current = await app.state.repository.get_run(identifier)
+        if current is None:  # pragma: no cover - deleted concurrently by admin
+            raise HTTPException(status_code=404, detail="Research run not found")
+        return CancelRunResponse(
+            run_id=current.run_id,
+            thread_id=current.thread_id,
+            status=current.status,
+            cancel_requested_at=current.cancel_requested_at,
+            cancelled_at=current.cancelled_at,
+        )
+
     @app.post("/research/runs/{run_id}/resume/stream")
     async def resume_research_run(run_id: UUID) -> StreamingResponse:
         identifier = str(run_id)
         run = await app.state.repository.get_run(identifier)
         if run is None:
             raise HTTPException(status_code=404, detail="Research run not found")
+        if run.status == "cancelled" or run.cancel_requested_at is not None:
+            raise HTTPException(
+                status_code=409,
+                detail="Cancelled research runs cannot be resumed",
+            )
         agent = build_agent()
         await reconcile_one(identifier, state_reader=agent)
         run = await app.state.repository.get_run(identifier)
         if run is None:
             raise HTTPException(status_code=404, detail="Research run not found")
-        if run.status in {"completed", "failed"}:
+        if run.status in {"completed", "failed", "cancelled"}:
             raise HTTPException(
                 status_code=409,
                 detail="Research run is already terminal",
@@ -778,18 +972,52 @@ def create_app() -> FastAPI:
         async def resume_event_iterator() -> AsyncIterator[str]:
             done_sent = False
             client_cancelled = False
+            owner_task = asyncio.current_task()
+            timeout_seconds = app.state.configuration.request_timeout_seconds
+            deadline = create_deadline(timeout_seconds)
             app.state.active_run_ids.add(identifier)
+            await app.state.run_manager.bind_owner_task(identifier, owner_task)
             try:
-                async for event in agent.resume_stream(
+                async for event in iterate_until_deadline(
+                    agent.resume_stream(
+                        run_id=identifier,
+                        thread_id=run.thread_id,
+                    ),
+                    deadline=deadline,
                     run_id=identifier,
-                    thread_id=run.thread_id,
+                    timeout_seconds=timeout_seconds,
                 ):
                     if event.get("types") == "done":
                         done_sent = True
                     yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
             except asyncio.CancelledError as exc:
-                client_cancelled = True
-                await asyncio.shield(
+                if await app.state.repository.is_cancel_requested(identifier):
+                    await asyncio.shield(
+                        app.state.repository.mark_cancelled(identifier)
+                    )
+                    cancelled_payload = {
+                        "types": "cancelled",
+                        "code": "user_cancelled",
+                        "run_id": identifier,
+                        "thread_id": run.thread_id,
+                        "status": "cancelled",
+                        "recoverable": False,
+                    }
+                    yield f"data: {json.dumps(cancelled_payload, ensure_ascii=False)}\n\n"
+                else:
+                    client_cancelled = True
+                    await asyncio.shield(
+                        _mark_stream_interrupted(
+                            app.state.repository,
+                            run_id=identifier,
+                            error=exc,
+                            config=app.state.configuration,
+                            agent=agent,
+                        )
+                    )
+                    raise
+            except ResearchRequestTimeout as exc:
+                target_status = await asyncio.shield(
                     _mark_stream_interrupted(
                         app.state.repository,
                         run_id=identifier,
@@ -798,7 +1026,19 @@ def create_app() -> FastAPI:
                         agent=agent,
                     )
                 )
-                raise
+                error_payload = {
+                    "types": "error",
+                    "code": exc.code,
+                    "detail": _safe_persistence_error(
+                        exc,
+                        app.state.configuration,
+                    ),
+                    "run_id": identifier,
+                    "thread_id": run.thread_id,
+                    "status": target_status,
+                    "recoverable": target_status == "interrupted",
+                }
+                yield f"data: {json.dumps(error_payload, ensure_ascii=False)}\n\n"
             except Exception as exc:
                 logger.exception("Resumed research failed")
                 await _mark_stream_interrupted(
@@ -818,6 +1058,7 @@ def create_app() -> FastAPI:
                 yield f"data: {json.dumps(error_payload, ensure_ascii=False)}\n\n"
             finally:
                 app.state.active_run_ids.discard(identifier)
+                await app.state.run_manager.unbind_owner_task(identifier, owner_task)
                 async with app.state.resume_claim_lock:
                     app.state.resume_claims.discard(identifier)
                 if not done_sent and not client_cancelled:
