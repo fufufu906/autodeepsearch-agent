@@ -1,172 +1,114 @@
 # Auto DeepSearch
 
-> 第6阶段已增加结构化日志、节点/工具/Token指标、错误脱敏、CORS与限流、Docker Compose 和 GitHub Actions。部署与排障请参阅 [可观测性运行手册](backend/docs/observability_runbook.md)、[部署运行手册](backend/docs/deployment_runbook.md) 和 [第6阶段验收报告](backend/docs/stage6_acceptance_report.md)。
+一个可本地运行、可中断恢复、可评测的深度研究 Agent。系统使用 FastAPI、LangGraph 和 HelloAgents 编排 Planner、网页搜索、任务摘要与报告生成，通过 Vue 3 页面实时展示 SSE 事件，并用 SQLite 或 PostgreSQL 保存检查点、任务状态、来源和历史报告。
 
-Auto DeepSearch 是一个本地运行的深度研究原型：后端使用 FastAPI、LangGraph 和 HelloAgents 编排研究流程，前端使用 Vue 3 展示任务、来源、流式摘要和最终报告。
+项目当前定位是经过自动化测试的单实例工程原型，不宣称“企业级”，也不使用没有对照实验支持的性能提升或成本下降比例。
 
-项目当前定位是可运行、可测试的工程基线，不代表生产级或企业级系统。
+## 可验证结果
 
-## 项目当前能力
+以下数字均来自仓库内保留的测试或评测产物。
 
-- 接收研究主题，由 Planner 生成多个研究子任务。
-- 使用 LangGraph `Send` 并发执行子任务分支。
-- 调用 DuckDuckGo、Tavily 等搜索后端获取来源。
-- 为每个有搜索结果的任务生成流式摘要。
-- 聚合任务结果生成 Markdown 最终报告。
-- 最终报告生成失败时，根据已有任务摘要生成降级报告。
-- 通过 SSE 向前端发送任务状态、来源、摘要片段和最终报告。
-- 前端展示任务列表、来源链接、流式摘要、错误信息及最终报告。
-- 可选地将最终报告保存为本地 Markdown 笔记。
-- 提供离线 Mock 全链路测试和需要真实外部服务的验收脚本。
+| 维度 | 结果 | 证据与口径 |
+| --- | ---: | --- |
+| 本地自动化测试 | 217/217 通过，8项条件跳过 | 2026-08-09，SQLite/Mock 全量回归 |
+| PostgreSQL 补充验收 | 13/13 通过 | Checkpointer 5、Repository 5、Alembic 3；包含对8项条件测试的补跑 |
+| 分支覆盖率 | 78.93% | CI 门槛为70% |
+| 中断恢复 | 10/10，成功率100% | 搜索、摘要、Reporter及真实Uvicorn进程中断；使用确定性测试替身 |
+| 平均恢复耗时 | 1.863秒 | 10个故障注入场景的控制器端到端耗时 |
+| 最大恢复耗时 | 1.958秒 | 同一故障注入样本 |
+| 恢复后重复业务行 | 0 | 子任务、来源和报告使用唯一约束与幂等UPSERT |
+| 历史报告查询P95 | 2.267毫秒 | 故障注入验收中的小规模本地样本，不是生产SLA |
+| 真实研究基线 | 24/72成功 | 48次失败均由DashScope免费额度耗尽导致，失败记录未删除 |
+| 成功子集耗时 | 平均187.752秒，P95 225.331秒 | qwen3.7-max、DuckDuckGo、单并发；仅用于该次故障诊断 |
+| 来源可访问率 | 349/430，81.16% | 唯一URL返回HTTP 2xx/3xx；可访问不等于语义有效 |
 
-后端接口：
+完整证据见：
 
-| 方法 | 路径 | 用途 |
-| --- | --- | --- |
-| `GET` | `/healthz` | 健康检查 |
-| `POST` | `/research` | 非流式研究请求 |
-| `POST` | `/research/stream` | SSE 流式研究请求 |
+- [第6阶段验收报告](backend/docs/stage6_acceptance_report.md)
+- [持久化故障注入报告](backend/docs/fault_injection_report.md)
+- [qwen3.7-max基线评测报告](backend/evals/baseline_report_qwen37_max_v1.md)
 
-## 系统架构
+## 并发前后耗时对比
+
+当前代码已经加入单任务与全局两级并发控制，但尚未在完全相同的模型、问题集、搜索服务和配额条件下完成优化后72次重测。因此这里只列出可比较性边界，不把理论并发能力写成实际加速比例。
+
+| 版本 | 任务并发 | 平均耗时 | P95 | 能否直接比较 |
+| --- | ---: | ---: | ---: | --- |
+| qwen3.7-max冻结基线 | 1 | 成功子集187.752秒 | 成功子集225.331秒 | 旧基线，只覆盖24次成功运行 |
+| 当前并发版本 | 单次任务默认3；全局Search 8、LLM 4 | 待同条件重测 | 待同条件重测 | 否；模型、代码和外部配额条件已变化 |
+
+自动化测试已证明10个模拟子任务的单任务并发不超过配置值，同时启动多个研究任务时，全局Search和LLM调用不会超过各自上限。它证明资源边界生效，不等于证明端到端耗时已经下降。
+
+## Token与费用统计
+
+旧版72次基线没有获得完整模型usage，因此其Token指标记为“不可用”，没有使用字符估算冒充真实Token。
+
+当前版本在 Planner、任务摘要、Reporter 和重试调用上统一统计：
+
+- Provider返回usage时记录 `prompt_tokens`、`completion_tokens` 和 `total_tokens`；
+- Provider不返回usage时，只记录独立的 `estimated_tokens`；
+- 费用仅根据版本化的 [model_pricing.json](backend/config/model_pricing.json) 计算；未知价格返回 `null`；
+- 聚合数据可通过 `GET /metrics/runtime` 查询，单次任务可通过 `GET /research/runs/{run_id}/metrics` 查询。
+
+当前尚未完成新版正式问题集重跑，因此README不提供“平均Token”或“成本降低百分比”。
+
+## 架构
 
 ```mermaid
 flowchart LR
-    UI[Vue 3 前端] -->|POST /research/stream| API[FastAPI SSE 接口]
-    API --> Planner[Planner]
-    Planner -->|LangGraph Send| Task1[研究任务 1]
-    Planner -->|LangGraph Send| TaskN[研究任务 N]
-    Task1 --> Search[搜索服务]
-    TaskN --> Search
-    Search --> Summary[任务摘要]
-    Summary --> Reporter[最终报告生成]
-    Reporter --> Notes[可选 Markdown 笔记]
-    Planner -.状态事件.-> API
-    Search -.来源事件.-> API
-    Summary -.摘要片段.-> API
-    Reporter -.最终报告.-> API
-    API -->|SSE| UI
+    UI[Vue 3 前端] -->|REST / SSE| API[FastAPI]
+    API --> SEC[Trace ID / CORS / 限流 / 脱敏]
+    SEC --> AGENT[LangGraph Research Agent]
+
+    AGENT --> PLAN[Planner]
+    PLAN --> SEARCH[Search Task]
+    SEARCH --> SUMMARY[Summarize Task]
+    SUMMARY --> REPORT[Reporter]
+
+    SEARCH --> SEARCH_LIMIT[任务级 + 全局Search Semaphore]
+    SUMMARY --> LLM_LIMIT[任务级 + 全局LLM Semaphore]
+    REPORT --> LLM_LIMIT
+    SEARCH_LIMIT --> WEB[DuckDuckGo / Tavily / 其他搜索后端]
+    LLM_LIMIT --> LLM[Ollama / LM Studio / OpenAI兼容服务]
+
+    AGENT <--> CP[(LangGraph Checkpointer)]
+    API <--> DB[(任务 / 子任务 / 来源 / 报告)]
+    CP --> SQLITE[SQLite]
+    CP --> POSTGRES[PostgreSQL]
+    DB --> SQLITE
+    DB --> POSTGRES
+
+    AGENT --> OBS[节点耗时 / 工具调用 / Token / 结构化日志]
 ```
 
-主要模块：
+关键设计边界：
 
-| 模块 | 职责 |
-| --- | --- |
-| `backend/src1/main.py` | FastAPI 入口、配置加载、REST 与 SSE 接口 |
-| `backend/src1/agent.py` | LangGraph 工作流、任务并发、事件发送和降级处理 |
-| `backend/src1/service/planner.py` | Planner 响应解析和任务模型转换 |
-| `backend/src1/service/search.py` | 搜索后端调用及上下文整理 |
-| `backend/src1/service/summarizer.py` | 单任务流式摘要 |
-| `backend/src1/service/reporter.py` | 最终报告及降级报告 |
-| `backend/src1/service/tool_events.py` | 条件启用的工具调用事件记录 |
-| `frontend/src/composables/useResearchState.ts` | SSE 事件到页面状态的映射 |
+- Checkpoint是执行恢复的真相，四张业务表是前端查询投影；
+- `run_id` 标识业务任务，`thread_id` 标识LangGraph线程，`trace_id` 标识一次HTTP执行尝试；
+- 搜索和摘要位于不同节点边界，摘要阶段中断后不需要重新执行已经完成的搜索节点；
+- 外部调用所在节点可能从头恢复，因此数据库写入、报告保存和Note写入必须幂等；
+- 部分子任务失败时保留成功结果，并生成 `completed + degraded` 报告。
 
-## 真实支持的技术特性
+## 主要能力
 
-### 工作流
-
-- LangGraph 状态图包含 Planner、搜索与摘要、Reporter 三个阶段。
-- 子任务通过 LangGraph `Send` 扇出执行。
-- 阻塞式搜索调用通过 `asyncio.to_thread` 移出事件循环。
-- 单任务摘要使用线程与 `asyncio.Queue` 将同步模型流转成异步 SSE 事件。
-- 任务摘要和最终报告分别有硬超时配置。
-
-这些机制可以降低单个阻塞调用对事件循环的影响，但项目尚未完成生产环境并发基准测试，因此不承诺“多 Worker 完全无阻塞”。
-
-### 模型服务
-
-- Ollama。
-- LM Studio 的 OpenAI 兼容接口。
-- 自定义 OpenAI 兼容接口。
-- 可去除输出中的 `<think>...</think>` 内容。
-
-### 搜索服务
-
-配置模型支持以下搜索后端：
-
-- `duckduckgo`
-- `tavily`
-- `perplexity`
-- `searxng`
-- `advanced`
-
-具体后端是否可用取决于本地网络、API Key 和对应服务配置。
-
-### SSE 与前端
-
-- 前端使用 `@microsoft/fetch-event-source` 接收 POST SSE。
-- 可以展示任务状态、搜索来源、流式摘要、最终报告和错误。
-- 用户可以中止前端请求并重新开始研究。
-- 后端保证流结束时发送一次 `done`；异常时先发送 `error`，再发送 `done`。
-
-### 笔记和工具调用事件
-
-- `ENABLE_NOTES=true` 时，最终报告可以保存为本地 Markdown 文件。
-- 当前工具注册表只注册了 `NoteTool`。
-- 只有同时设置 `ENABLE_NOTES=true` 和 `USE_TOOL_CALLING=true`，模型工具调用才会启用。
-- `ToolCallTracker` 可以记录已完成的工具调用，并在工作流检查点生成 `tool_call` SSE 事件。
-- 前端可以接收并展示 `tool_call` 事件。
-
-这是一项有限、条件启用的工具事件记录能力，不是基于 ContextVars 的完整 AOP 或实时可观测性系统。
-
-## 环境要求
-
-- Windows 10/11：支持仓库自带的一键启动脚本。
-- Python 3.10 或更高版本。
-- `uv` 包管理器。
-- Node.js `^20.19.0` 或 `>=22.12.0`。
-- npm。
-- 至少一个可用的模型服务：Ollama、LM Studio 或 OpenAI 兼容服务。
-- 如果使用需要凭据的搜索服务，需要对应 API Key。
-
-## 配置说明
-
-配置模板是 [`backend/.env.example`](backend/.env.example)。真实密钥只能写入被 Git 忽略的 `backend/.env`。
-
-首次配置：
-
-```powershell
-Copy-Item backend/.env.example backend/.env
-```
-
-主要配置项：
-
-| 配置项 | 说明 |
-| --- | --- |
-| `LLM_PROVIDER` | `ollama`、`lmstudio` 或 `custom` |
-| `LOCAL_LLM` | Ollama 模型名称 |
-| `LLM_API_KEY` | 自定义模型服务的 API Key |
-| `LLM_BASE_URL` | 自定义 OpenAI 兼容接口地址 |
-| `LLM_MODEL_ID` | LM Studio 或自定义服务的模型 ID |
-| `LLM_TIMEOUT` | 单次模型请求超时，单位为秒 |
-| `TASK_SUMMARY_TIMEOUT` | 单任务摘要硬超时 |
-| `REPORT_TIMEOUT` | 最终报告硬超时 |
-| `OLLAMA_BASE_URL` | Ollama 服务地址，代码会补全 `/v1` |
-| `LMSTUDIO_BASE_URL` | LM Studio OpenAI 兼容接口地址 |
-| `SEARCH_API` | 默认搜索后端 |
-| `TAVILY_API_KEY` | Tavily API Key |
-| `FETCH_FULL_PAGE` | 是否请求完整页面内容 |
-| `MAX_WEB_RESEARCH_LOOPS` | 搜索循环上限 |
-| `STRIP_THINKING_TOKENS` | 是否移除思考标签内容 |
-| `ENABLE_NOTES` | 是否启用本地笔记 |
-| `NOTES_WORKSPACE` | Markdown 笔记目录 |
-| `USE_TOOL_CALLING` | 是否允许模型调用已注册工具；当前只有 NoteTool |
-
-自定义 OpenAI 兼容服务示例：
-
-```dotenv
-LLM_PROVIDER=custom
-LLM_MODEL_ID=your-model-id
-LLM_BASE_URL=https://example.com/v1
-LLM_API_KEY=your-local-secret
-```
-
-不要将真实 Key 提交到仓库。
+- Planner拆分研究主题，并通过LangGraph `Send` 扇出子任务；
+- 多搜索后端、网页上下文整理、流式任务摘要和Markdown报告；
+- SSE持续返回任务状态、来源、摘要片段、工具调用和最终报告；
+- SQLite快速验证，以及PostgreSQL Checkpointer + SQLAlchemy + Alembic部署路径；
+- 进程中断后按原 `run_id` 恢复，并查询历史任务、子任务、来源与报告；
+- 请求级超时、用户取消、有限重试、并发资源回收和部分失败降级；
+- JSON结构化日志、节点/工具耗时、Token/费用统计、错误脱敏；
+- 非root Docker镜像、Docker Compose、pre-commit和GitHub Actions。
 
 ## 一键启动
 
-首次安装依赖：
+### 本地开发
+
+环境要求：Python 3.10+、[uv](https://docs.astral.sh/uv/)、Node.js `^20.19.0` 或 `>=22.12.0`、npm，以及至少一个可用模型服务。
 
 ```powershell
+Copy-Item backend/.env.example backend/.env
+
 cd backend
 uv sync --all-groups
 
@@ -174,170 +116,105 @@ cd ../frontend
 npm ci
 
 cd ..
-```
-
-确认已经创建并填写 `backend/.env`，然后在仓库根目录运行：
-
-```powershell
 .\scripts\dev.ps1
-```
-
-脚本会：
-
-- 检查 `uv`、Node.js 和 npm。
-- 检查 `.env`、前后端依赖和端口。
-- 设置 Python UTF-8 环境变量。
-- 启动 FastAPI 与 Vite。
-- 等待健康检查和前端页面可访问。
-- 在按下 `Ctrl+C` 后停止本次启动的前后端进程。
-
-自定义端口：
-
-```powershell
-.\scripts\dev.ps1 -BackendPort 8080 -FrontendPort 5174
 ```
 
 默认地址：
 
 - 前端：`http://127.0.0.1:5173`
 - 后端：`http://127.0.0.1:8000`
-- API 文档：`http://127.0.0.1:8000/docs`
+- API文档：`http://127.0.0.1:8000/docs`
+- 就绪检查：`http://127.0.0.1:8000/health/ready`
 
-## 手动启动
+真实API Key只写入被Git忽略的 `backend/.env`。配置字段及说明见 [backend/.env.example](backend/.env.example)。
 
-后端：
-
-```powershell
-cd backend
-uv sync --all-groups
-uv run uvicorn src1.main:app `
-  --loop src1.asyncio_compat:create_selector_event_loop `
-  --host 127.0.0.1 `
-  --port 8000 `
-  --reload
-```
-
-前端：
+### Docker Compose
 
 ```powershell
-cd frontend
-npm ci
-$env:VITE_API_BASE_URL = "http://127.0.0.1:8000"
-npm run dev
+docker compose config --quiet
+docker compose up -d --build postgres backend
+docker compose ps
+Invoke-RestMethod http://127.0.0.1:8000/health/ready
 ```
 
-生产构建预览：
+Compose默认使用PostgreSQL Checkpointer和业务Repository，并在启动后端前执行Alembic Migration。默认密码只适合本地验证；部署时必须通过环境变量替换。当前只支持单个Uvicorn worker。
+
+## 中断恢复演示
+
+1. 通过 `POST /research/stream` 发起任务，保存首个 `run_created` SSE事件中的 `run_id`；
+2. 在搜索、摘要或报告阶段停止后端进程；
+3. 使用相同数据库重新启动后端；
+4. 查询任务与Checkpoint历史；
+5. 调用恢复接口继续执行。
 
 ```powershell
-cd frontend
-npm run build
-npm run preview -- --host 127.0.0.1 --port 4173
+$runId = "替换为run_created返回的UUID"
+
+Invoke-RestMethod "http://127.0.0.1:8000/research/runs/$runId"
+Invoke-RestMethod "http://127.0.0.1:8000/research/runs/$runId/history"
+
+Invoke-WebRequest `
+  -Method POST `
+  -Uri "http://127.0.0.1:8000/research/runs/$runId/resume/stream" `
+  -Headers @{ Accept = "text/event-stream" }
 ```
 
-## 测试命令
+已经 `completed`、`failed` 或 `cancelled` 的任务不能重复恢复；同一个 `run_id` 的并发恢复请求会被拒绝。
 
-后端完整测试：
+## 常用API
 
-```powershell
-cd backend
-uv run pytest -q
-```
-
-离线 Mock 全链路：
-
-```powershell
-cd backend
-uv run pytest tests/test_stream_e2e_mock.py -q
-```
-
-当前新增的全链路测试与验收脚本代码检查：
-
-```powershell
-cd backend
-uv run ruff check tests/test_stream_e2e_mock.py scripts/run_live_e2e.py
-```
-
-前端类型检查和生产构建：
-
-```powershell
-cd frontend
-npm run build
-```
-
-真实全链路验收需要先启动后端，并准备可用的模型、搜索服务和笔记配置：
-
-```powershell
-cd backend
-uv run python scripts/run_live_e2e.py `
-  --url "http://127.0.0.1:8000/research/stream" `
-  --topic "2026年主流Python异步Web框架的特点比较" `
-  --search-api "tavily" `
-  --timeout 600
-```
-
-验收结果会保存到 `backend/artifacts/e2e/<timestamp>/`。该目录已被 Git 忽略。
-
-## SSE 事件协议
-
-请求：
-
-```http
-POST /research/stream
-Content-Type: application/json
-Accept: text/event-stream
-```
-
-```json
-{
-  "topic": "2026年主流Python异步Web框架的特点比较",
-  "search_api": "tavily"
-}
-```
-
-服务端使用标准 SSE 数据帧，每条消息格式为：
-
-```text
-data: {"types":"status","message":"初始化研究流程"}
-
-```
-
-当前没有设置独立的 `event:` 字段，事件类型位于 JSON 的 `types` 字段。
-
-| `types` | 主要字段 | 含义 |
+| 方法 | 路径 | 用途 |
 | --- | --- | --- |
-| `status` | `message`、可选 `task_id` | 流程提示或可恢复异常提示 |
-| `todo_list` | `tasks`、`step` | Planner 生成的任务列表 |
-| `task_status` | `task_id`、`status`、可选 `summary`、`error_message` | 任务状态变化 |
-| `sources` | `task_id`、`latest_sources`、`backend` | 搜索来源及实际搜索后端 |
-| `task_summary_chunk` | `task_id`、`content` | 单任务摘要增量内容 |
-| `tool_call` | `event_id`、`agent`、`tool`、`parameters`、`result` | 条件启用的工具调用记录 |
-| `report_note` | `note_id`、`note_path` | 最终报告笔记信息 |
-| `final_report` | `report`、`degraded`、可选 `note_id` | Markdown 最终报告 |
-| `error` | `detail` | 流程级异常 |
-| `done` | 无 | SSE 研究流程结束 |
+| `GET` | `/health/live` | 进程活性检查 |
+| `GET` | `/health/ready` | Repository和Checkpointer就绪检查 |
+| `POST` | `/research` | 非流式研究 |
+| `POST` | `/research/stream` | SSE流式研究 |
+| `GET` | `/research/runs` | 分页查询历史任务 |
+| `GET` | `/research/runs/{run_id}` | 查询任务详情 |
+| `GET` | `/research/runs/{run_id}/history` | 查询Checkpoint历史 |
+| `GET` | `/research/runs/{run_id}/report` | 查询历史报告 |
+| `GET` | `/research/runs/{run_id}/subtasks` | 查询子任务 |
+| `GET` | `/research/runs/{run_id}/sources` | 查询来源元数据 |
+| `POST` | `/research/runs/{run_id}/resume/stream` | 从Checkpoint恢复 |
+| `POST` | `/research/runs/{run_id}/cancel` | 幂等取消任务 |
+| `GET` | `/metrics/runtime` | 查询进程级运行指标 |
+| `GET` | `/research/runs/{run_id}/metrics` | 查询单任务指标 |
 
-任务状态当前可能包括：
+## 测试与复现
 
-- `pending`
-- `in_progress`
-- `completed`
-- `skipped`
-- `error`
+```powershell
+cd backend
+
+uv run ruff check src1 tests scripts alembic
+uv run ruff format --check src1 tests scripts alembic
+uv run pytest --cov=src1 --cov-report=term-missing
+```
+
+PostgreSQL条件测试在GitHub Actions中使用PostgreSQL 17执行。CI还会验证Alembic `upgrade -> downgrade -> upgrade` 和Docker镜像构建。
+
+正式评测的数据集、Runner、指标定义和历史结果位于 [backend/evals](backend/evals/README.md)。正式基线开始后不修改Agent、Prompt或问题，不删除失败结果。
 
 ## 已知限制
 
-- 系统依赖外部模型和搜索服务，可能出现连接重置、SSL EOF、限流或超时。
-- 并发摘要请求可能有部分任务失败；系统会保留成功任务并继续生成最终报告。
-- 最终报告模型失败时会返回降级报告，`final_report.degraded` 为 `true`。
-- 当前没有任务级检查点和断点续传；服务重启后不能恢复正在执行的任务。
-- 前端取消会中止浏览器请求，但不保证已经在线程中运行的后端搜索或模型调用立即停止。
-- 当前没有用户鉴权、权限隔离、限流、持久化任务队列或生产部署配置。
-- 后端历史源码尚未通过全量 Ruff 检查；当前只保证测试通过以及新增测试、验收脚本通过定向检查。
-- 笔记是本地 Markdown 文件，不是事务数据库。
-- 工具事件只覆盖已注册的 NoteTool，并且只在启用工具调用时记录；不是完整 AOP、链路追踪或实时监控。
-- 搜索来源质量取决于搜索提供商；系统没有自动验证网页事实或来源可信度。
-- 项目尚未建立正式性能基准，不能据此声称固定吞吐量、固定耗时或 Token 节省比例。
-- 上下文有长度限制和截断保护，但不能保证彻底消除所有模型上下文溢出问题。
+- 当前正式72次基线被模型供应商免费额度耗尽污染，只能作为可靠性和故障归因证据，不能用于模型质量或并发性能结论；
+- 当前并发版本尚未完成相同模型、问题集和搜索条件下的前后对照评测；
+- Token真实值依赖模型服务返回usage，新版尚未形成正式平均Token和费用基线；
+- 进程级指标和限流状态在重启后清零，且不跨实例共享；
+- 仅支持单个Uvicorn worker，多worker需要分布式租约、共享限流和共享指标；
+- SQLite适合验证和小型单进程运行，PostgreSQL才是当前部署路径；
+- 中断发生在外部调用所在节点内部时，该节点会从头执行；供应商调用仍需要超时、幂等键或去重保护；
+- 来源可访问不等于内容真实有效，当前没有自动事实核查保证；
+- 未实现用户鉴权、租户隔离、权限系统、计费或持久化任务队列；
+- Docker验收覆盖启动、数据库迁移、健康检查和优雅退出，不代表外部LLM与搜索服务始终可用。
+
+## 文档
+
+- [持久化运行手册](backend/docs/persistence_runbook.md)
+- [并发、取消与超时运行手册](backend/docs/concurrency_runbook.md)
+- [可观测性运行手册](backend/docs/observability_runbook.md)
+- [Docker与CI部署手册](backend/docs/deployment_runbook.md)
+- [评测运行手册](backend/evals/runbook.md)
+- [简历项目描述与面试口径](backend/docs/resume_project_entry.md)
 
 ## License
 
