@@ -77,9 +77,7 @@ def validate_pilot_subset(
         raise ValueError(
             f"pilot dataset must contain 6 questions, got {len(pilot_questions)}"
         )
-    formal_by_id = {
-        question.question_id: question for question in formal_questions
-    }
+    formal_by_id = {question.question_id: question for question in formal_questions}
     for question in pilot_questions:
         if formal_by_id.get(question.question_id) != question:
             raise ValueError(
@@ -91,9 +89,7 @@ def validate_pilot_subset(
         raise ValueError(
             "pilot dataset must contain exactly one question from each category"
         )
-    difficulty_counts = Counter(
-        question.difficulty for question in pilot_questions
-    )
+    difficulty_counts = Counter(question.difficulty for question in pilot_questions)
     if difficulty_counts != {"easy": 2, "medium": 2, "hard": 2}:
         raise ValueError(
             "pilot difficulty distribution must be easy=2, medium=2, hard=2"
@@ -107,9 +103,7 @@ def find_sensitive_matches(paths: list[Path]) -> list[dict[str, str]]:
         text = path.read_text(encoding="utf-8")
         for pattern_name, pattern in SENSITIVE_PATTERNS.items():
             if pattern.search(text):
-                matches.append(
-                    {"pattern": pattern_name, "path": path.as_posix()}
-                )
+                matches.append({"pattern": pattern_name, "path": path.as_posix()})
     return matches
 
 
@@ -131,9 +125,7 @@ def _validate_run(
     event_types = [str(event.get("types") or "") for event in events]
     missing_types = sorted(REQUIRED_EVENT_TYPES - set(event_types))
     if missing_types:
-        raise ValueError(
-            f"{run_id}: missing required event types {missing_types}"
-        )
+        raise ValueError(f"{run_id}: missing required event types {missing_types}")
     if event_types != result.get("event_types"):
         raise ValueError(f"{run_id}: persisted event types do not match events")
     if event_types[-1] != "done":
@@ -155,9 +147,7 @@ def _validate_run(
             raise ValueError(f"{run_id}: {field} does not match task records")
 
     report = report_path.read_text(encoding="utf-8")
-    report_events = [
-        event for event in events if event.get("types") == "final_report"
-    ]
+    report_events = [event for event in events if event.get("types") == "final_report"]
     if len(report_events) != 1 or report_events[0].get("report") != report:
         raise ValueError(f"{run_id}: report file and final_report event disagree")
     if len(report) != result.get("final_report_chars"):
@@ -201,6 +191,11 @@ def _validate_run(
         "final_report_degraded": result["final_report_degraded"],
         "final_report_chars": result["final_report_chars"],
         "unique_source_count": result["unique_source_count"],
+        "token_measurement_method": result.get("token_measurement_method"),
+        "token_measurement_complete": result.get("token_measurement_complete"),
+        "total_tokens": result.get("total_tokens"),
+        "estimated_tokens": result.get("estimated_tokens"),
+        "llm_request_count": result.get("llm_request_count"),
         "event_count": len(events),
         "error_record_count": len(result.get("errors", [])),
     }
@@ -235,9 +230,7 @@ def _validate_batch_summary(
     }
     for key, value in manual_metrics.items():
         if batch_summary.get(key) != value:
-            raise ValueError(
-                f"manual batch calculation disagrees for field {key}"
-            )
+            raise ValueError(f"manual batch calculation disagrees for field {key}")
 
 
 def validate_preflight(
@@ -275,22 +268,35 @@ def validate_preflight(
     batch_summary = _load_json(output_dir / "batch_summary.json")
     _validate_batch_summary(results, batch_summary)
 
-    artifact_paths = [
-        path for path in output_dir.rglob("*") if path.is_file()
-    ]
+    artifact_paths = [path for path in output_dir.rglob("*") if path.is_file()]
     sensitive_matches = find_sensitive_matches(artifact_paths)
     if sensitive_matches:
         paths = sorted({item["path"] for item in sensitive_matches})
         raise ValueError(
-            "possible sensitive values found in result artifacts: "
-            + ", ".join(paths)
+            "possible sensitive values found in result artifacts: " + ", ".join(paths)
         )
 
     degraded_ids = [
-        item["question_id"]
-        for item in run_checks
-        if item["final_report_degraded"]
+        item["question_id"] for item in run_checks if item["final_report_degraded"]
     ]
+    token_complete_count = int(batch_summary["token_complete_run_count"])
+    estimated_count = int(batch_summary["estimated_token_run_count"])
+    if token_complete_count == len(results):
+        token_observation = (
+            f"Provider token usage was complete for all {len(results)} runs."
+        )
+    elif token_complete_count:
+        token_observation = (
+            f"Provider token usage was complete for {token_complete_count}/"
+            f"{len(results)} runs; incomplete runs are excluded from the true-token average."
+        )
+    elif estimated_count:
+        token_observation = (
+            f"Only estimated token usage was available for {estimated_count}/"
+            f"{len(results)} runs."
+        )
+    else:
+        token_observation = "Token usage was unavailable for this backend."
     return {
         "schema_version": 1,
         "status": "passed",
@@ -310,6 +316,12 @@ def validate_preflight(
                 "average_duration_seconds",
                 "p95_duration_seconds",
                 "unique_source_count",
+                "average_total_tokens",
+                "token_complete_run_count",
+                "average_estimated_tokens",
+                "estimated_token_run_count",
+                "total_cost_usd",
+                "cost_complete_run_count",
                 "unrecovered_exception_run_count",
             )
         },
@@ -318,7 +330,7 @@ def validate_preflight(
         "sensitive_match_count": 0,
         "observations": [
             "URL extraction was verified; accessibility checks were not run.",
-            "Token usage was unavailable for this backend.",
+            token_observation,
             "P95 is a six-question preflight metric, not a production SLA.",
         ],
     }
