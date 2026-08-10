@@ -123,13 +123,18 @@ def _validate_run(
 
     events = _load_event_jsonl(event_path)
     event_types = [str(event.get("types") or "") for event in events]
-    missing_types = sorted(REQUIRED_EVENT_TYPES - set(event_types))
-    if missing_types:
-        raise ValueError(f"{run_id}: missing required event types {missing_types}")
     if event_types != result.get("event_types"):
         raise ValueError(f"{run_id}: persisted event types do not match events")
-    if event_types[-1] != "done":
-        raise ValueError(f"{run_id}: done is not the final SSE event")
+    if not event_types or event_types[0] != "run_created":
+        raise ValueError(f"{run_id}: run_created is not the first SSE event")
+
+    run_success = bool(result.get("run_success"))
+    if run_success:
+        missing_types = sorted(REQUIRED_EVENT_TYPES - set(event_types))
+        if missing_types:
+            raise ValueError(f"{run_id}: missing required event types {missing_types}")
+        if event_types[-1] != "done":
+            raise ValueError(f"{run_id}: done is not the final SSE event")
 
     tasks = result.get("tasks")
     if not isinstance(tasks, list) or len(tasks) != result.get("task_count"):
@@ -148,11 +153,16 @@ def _validate_run(
 
     report = report_path.read_text(encoding="utf-8")
     report_events = [event for event in events if event.get("types") == "final_report"]
-    if len(report_events) != 1 or report_events[0].get("report") != report:
-        raise ValueError(f"{run_id}: report file and final_report event disagree")
+    if result.get("received_final_report"):
+        if len(report_events) != 1 or report_events[0].get("report") != report:
+            raise ValueError(f"{run_id}: report file and final_report event disagree")
+    elif report_events or report:
+        raise ValueError(f"{run_id}: report artifact exists without final_report")
     if len(report) != result.get("final_report_chars"):
         raise ValueError(f"{run_id}: final_report_chars is incorrect")
-    if not report.strip():
+    if result.get("final_report_nonempty") != bool(report.strip()):
+        raise ValueError(f"{run_id}: final_report_nonempty is incorrect")
+    if run_success and not report.strip():
         raise ValueError(f"{run_id}: final report is empty")
 
     source_texts = [
@@ -176,7 +186,10 @@ def _validate_run(
     if expected_success != result.get("run_success"):
         raise ValueError(f"{run_id}: run_success was calculated incorrectly")
     duration = float(result["duration_seconds"])
-    if duration > timeout_seconds + timeout_tolerance_seconds:
+    if (
+        duration > timeout_seconds + timeout_tolerance_seconds
+        and result.get("duration_end_reason") != "timeout"
+    ):
         raise ValueError(
             f"{run_id}: duration {duration:.3f}s exceeds timeout tolerance"
         )
@@ -239,6 +252,7 @@ def validate_preflight(
     output_dir: Path,
     timeout_seconds: float,
     timeout_tolerance_seconds: float,
+    expected_repeats: int = 1,
 ) -> dict[str, Any]:
     """Validate all preflight artifacts and return a concise audit report."""
     formal_questions = load_dataset(formal_dataset)
@@ -247,14 +261,24 @@ def validate_preflight(
 
     run_paths = sorted((output_dir / "runs").glob("*.json"))
     results = [_load_json(path) for path in run_paths]
-    expected_ids = {question.question_id for question in pilot_questions}
-    actual_ids = [str(result.get("question_id")) for result in results]
-    if len(results) != len(expected_ids) or set(actual_ids) != expected_ids:
+    if expected_repeats < 1:
+        raise ValueError("expected_repeats must be at least 1")
+    expected_pairs = {
+        (question.question_id, repeat_index)
+        for question in pilot_questions
+        for repeat_index in range(1, expected_repeats + 1)
+    }
+    actual_pairs = [
+        (str(result.get("question_id")), int(result.get("repeat_index") or 0))
+        for result in results
+    ]
+    if len(results) != len(expected_pairs) or set(actual_pairs) != expected_pairs:
         raise ValueError(
-            "terminal result files must contain each pilot question exactly once"
+            "terminal result files must contain every expected "
+            "(question_id, repeat_index) pair exactly once"
         )
-    if len(actual_ids) != len(set(actual_ids)):
-        raise ValueError("duplicate pilot question results found")
+    if len(actual_pairs) != len(set(actual_pairs)):
+        raise ValueError("duplicate pilot question repeat results found")
 
     run_checks = [
         _validate_run(
@@ -304,6 +328,7 @@ def validate_preflight(
         "pilot_dataset": pilot_dataset.as_posix(),
         "output_dir": output_dir.as_posix(),
         "question_ids": [question.question_id for question in pilot_questions],
+        "expected_repeats": expected_repeats,
         "run_count": len(results),
         "run_checks": run_checks,
         "batch_metrics": {
@@ -331,7 +356,7 @@ def validate_preflight(
         "observations": [
             "URL extraction was verified; accessibility checks were not run.",
             token_observation,
-            "P95 is a six-question preflight metric, not a production SLA.",
+            "P95 is a small repeated preflight metric, not a production SLA.",
         ],
     }
 
@@ -358,6 +383,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--timeout", type=float, default=600.0)
     parser.add_argument("--timeout-tolerance", type=float, default=10.0)
+    parser.add_argument("--expected-repeats", type=int, default=1)
     parser.add_argument("--write-report", type=Path)
     return parser
 
@@ -371,6 +397,7 @@ def main() -> int:
         args.output,
         args.timeout,
         args.timeout_tolerance,
+        args.expected_repeats,
     )
     rendered = json.dumps(report, ensure_ascii=False, indent=2) + "\n"
     if args.write_report:

@@ -34,6 +34,7 @@ Thumbs.db
 # --- Runtime logs ---
 startup*.log
 backend/artifacts/e2e/
+backend/artifacts/eval-v2/
 
 # --- Test and coverage output ---
 .coverage
