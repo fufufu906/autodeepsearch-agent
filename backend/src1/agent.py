@@ -1548,7 +1548,7 @@ class DeepResearchAgent:
             task.status = "completed"
         else:
             logger.error(
-                "Task {} LLM stream worker failed: {}",
+                "Task %d LLM stream worker failed: %s",
                 task.id,
                 self._redact(summary_error),
             )

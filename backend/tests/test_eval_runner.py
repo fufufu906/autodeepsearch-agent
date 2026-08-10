@@ -13,6 +13,7 @@ from evals.runner import (
     parse_sse_line,
     run_batch,
     run_question,
+    validate_backend_runtime,
 )
 
 
@@ -92,8 +93,20 @@ def test_parse_sse_line_and_consume_events() -> None:
         repeat_index=1,
         started_at="now",
     )
+    consume_event(
+        state,
+        {
+            "types": "run_created",
+            "run_id": "backend-run",
+            "thread_id": "backend-thread",
+            "trace_id": "trace-1",
+        },
+    )
     consume_event(state, {"types": "done"})
     assert state.received_done is True
+    assert state.backend_run_id == "backend-run"
+    assert state.backend_thread_id == "backend-thread"
+    assert state.trace_id == "trace-1"
 
 
 @pytest.mark.asyncio
@@ -126,6 +139,157 @@ async def test_run_question_builds_success_result(tmp_path: Path) -> None:
     assert result["token_measurement_method"] == "unavailable"
     assert report == "final report"
     assert (tmp_path / "events.jsonl").read_text(encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_run_question_fetches_provider_token_metrics(tmp_path: Path) -> None:
+    backend_run_id = "11111111-1111-1111-1111-111111111111"
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            assert request.url.path == f"/research/runs/{backend_run_id}/metrics"
+            return httpx.Response(
+                200,
+                json={
+                    "run_id": backend_run_id,
+                    "requests": 4,
+                    "prompt_tokens": 120,
+                    "completion_tokens": 80,
+                    "total_tokens": 200,
+                    "estimated_tokens": 0,
+                    "cost_usd": 0.002,
+                    "priced_requests": 4,
+                    "operations": {"planner": 1, "summarizer": 2, "reporter": 1},
+                    "usage_sources": ["provider"],
+                },
+            )
+        events = [
+            {
+                "types": "run_created",
+                "run_id": backend_run_id,
+                "thread_id": backend_run_id,
+                "trace_id": "trace-provider",
+            },
+            *successful_events(),
+        ]
+        return sse_response(events)
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(handler),
+    ) as client:
+        result, _ = await run_question(
+            make_question(),
+            1,
+            make_settings(tmp_path),
+            tmp_path / "events.jsonl",
+            client=client,
+        )
+
+    assert result["backend_run_id"] == backend_run_id
+    assert result["trace_id"] == "trace-provider"
+    assert result["prompt_tokens"] == 120
+    assert result["completion_tokens"] == 80
+    assert result["total_tokens"] == 200
+    assert result["estimated_tokens"] is None
+    assert result["token_measurement_method"] == "provider_usage"
+    assert result["token_measurement_complete"] is True
+    assert result["cost_usd"] == 0.002
+    assert result["cost_measurement_complete"] is True
+    assert result["llm_request_count"] == 4
+
+
+@pytest.mark.asyncio
+async def test_run_question_keeps_estimates_separate(tmp_path: Path) -> None:
+    backend_run_id = "22222222-2222-2222-2222-222222222222"
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(
+                200,
+                json={
+                    "run_id": backend_run_id,
+                    "requests": 3,
+                    "prompt_tokens": 0,
+                    "completion_tokens": 0,
+                    "total_tokens": 0,
+                    "estimated_tokens": 321,
+                    "cost_usd": 0.0,
+                    "priced_requests": 0,
+                    "operations": {"planner": 1, "summarizer": 1, "reporter": 1},
+                    "usage_sources": ["estimated"],
+                },
+            )
+        return sse_response(
+            [
+                {"types": "run_created", "run_id": backend_run_id},
+                *successful_events(),
+            ]
+        )
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(handler),
+    ) as client:
+        result, _ = await run_question(
+            make_question(),
+            1,
+            make_settings(tmp_path),
+            tmp_path / "events.jsonl",
+            client=client,
+        )
+
+    assert result["prompt_tokens"] is None
+    assert result["completion_tokens"] is None
+    assert result["total_tokens"] is None
+    assert result["estimated_tokens"] == 321
+    assert result["token_measurement_method"] == "char_estimate_v1"
+    assert result["token_measurement_complete"] is False
+    assert result["cost_usd"] is None
+    assert result["cost_measurement_complete"] is False
+
+
+@pytest.mark.asyncio
+async def test_backend_runtime_validation_rejects_mismatch(tmp_path: Path) -> None:
+    expected = {
+        "model": "deepseek-v4-flash",
+        "run_task_concurrency": 3,
+    }
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/evaluation/runtime-config"
+        return httpx.Response(
+            200,
+            json={"model": "different-model", "run_task_concurrency": 3},
+        )
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(handler),
+    ) as client:
+        with pytest.raises(ValueError, match="model='different-model'"):
+            await validate_backend_runtime(
+                client,
+                make_settings(tmp_path, expected_runtime=expected),
+            )
+
+
+@pytest.mark.asyncio
+async def test_backend_runtime_validation_accepts_exact_match(tmp_path: Path) -> None:
+    expected = {
+        "model": "deepseek-v4-flash",
+        "run_task_concurrency": 1,
+    }
+
+    async def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=expected)
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(handler),
+    ) as client:
+        actual = await validate_backend_runtime(
+            client,
+            make_settings(tmp_path, expected_runtime=expected),
+        )
+
+    assert actual == expected
 
 
 @pytest.mark.asyncio

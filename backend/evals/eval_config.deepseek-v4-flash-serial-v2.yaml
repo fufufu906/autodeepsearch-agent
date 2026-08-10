@@ -1,0 +1,47 @@
+schema_version: 2
+
+baseline:
+  id: eval-baseline-deepseek-v4-flash-serial-v2
+  evaluation_date: "2026-08-10"
+  timezone: Asia/Shanghai
+  git_commit: auto
+
+comparison:
+  group: deepseek-v4-flash-concurrency-v2
+  variant: serial
+  changed_variable: run_task_concurrency
+
+llm:
+  provider: custom
+  provider_service: deepseek
+  model: deepseek-v4-flash
+  temperature: 0.0
+  api_key_env: LLM_API_KEY
+  base_url_env: LLM_BASE_URL
+
+search:
+  provider: tavily
+  api_key_env: TAVILY_API_KEY
+  fetch_full_page: false
+
+workflow:
+  max_web_research_loops: 3
+  llm_timeout_seconds: 120
+  task_summary_timeout_seconds: 150
+  report_timeout_seconds: 150
+
+runtime:
+  request_timeout_seconds: 900
+  run_task_concurrency: 1
+  global_search_concurrency: 8
+  global_llm_concurrency: 4
+  global_blocking_workers: 8
+
+features:
+  notes_enabled: false
+  tool_calling_enabled: false
+  strip_thinking_tokens: true
+
+execution:
+  benchmark_request_concurrency: 1
+  repeated_runs_per_selected_question: 3

@@ -25,3 +25,33 @@ def test_max_model_uses_independent_baseline() -> None:
     assert config["llm"]["model"] == "qwen3.7-max"
     assert config["execution"]["benchmark_request_concurrency"] == 1
     assert config["execution"]["repeated_runs_per_selected_question"] == 3
+
+
+def test_deepseek_v2_configs_form_a_single_variable_comparison() -> None:
+    serial = load_config("eval_config.deepseek-v4-flash-serial-v2.yaml")
+    concurrent = load_config("eval_config.deepseek-v4-flash-concurrent-v2.yaml")
+
+    assert serial["baseline"]["id"] != concurrent["baseline"]["id"]
+    assert serial["comparison"]["group"] == concurrent["comparison"]["group"]
+    assert serial["comparison"]["variant"] == "serial"
+    assert concurrent["comparison"]["variant"] == "concurrent"
+    assert serial["runtime"]["run_task_concurrency"] == 1
+    assert concurrent["runtime"]["run_task_concurrency"] == 3
+
+    serial_comparable = {
+        key: value
+        for key, value in serial.items()
+        if key not in {"baseline", "comparison", "runtime"}
+    }
+    concurrent_comparable = {
+        key: value
+        for key, value in concurrent.items()
+        if key not in {"baseline", "comparison", "runtime"}
+    }
+    assert serial_comparable == concurrent_comparable
+
+    serial_runtime = dict(serial["runtime"])
+    concurrent_runtime = dict(concurrent["runtime"])
+    serial_runtime.pop("run_task_concurrency")
+    concurrent_runtime.pop("run_task_concurrency")
+    assert serial_runtime == concurrent_runtime

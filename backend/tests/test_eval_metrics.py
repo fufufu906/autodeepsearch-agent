@@ -76,6 +76,9 @@ def test_aggregate_results_uses_micro_averages_and_keeps_failures() -> None:
             "manually_valid_source_count": 1,
             "token_measurement_complete": True,
             "total_tokens": 100,
+            "estimated_tokens": None,
+            "cost_measurement_complete": True,
+            "cost_usd": 0.01,
             "run_has_unrecovered_exception": False,
             "errors": [{"code": "search_empty"}],
         },
@@ -92,6 +95,9 @@ def test_aggregate_results_uses_micro_averages_and_keeps_failures() -> None:
             "manually_valid_source_count": 0,
             "token_measurement_complete": False,
             "total_tokens": None,
+            "estimated_tokens": 80,
+            "cost_measurement_complete": False,
+            "cost_usd": None,
             "run_has_unrecovered_exception": True,
             "errors": [{"code": "sse_incomplete"}],
         },
@@ -109,6 +115,11 @@ def test_aggregate_results_uses_micro_averages_and_keeps_failures() -> None:
     assert summary["manually_valid_source_ratio"] == 0.5
     assert summary["average_total_tokens"] == 100
     assert summary["token_complete_run_count"] == 1
+    assert summary["average_estimated_tokens"] == 80
+    assert summary["estimated_token_run_count"] == 1
+    assert summary["total_cost_usd"] == 0.01
+    assert summary["average_cost_usd"] == 0.01
+    assert summary["cost_complete_run_count"] == 1
     assert summary["run_exception_rate"] == 0.5
     assert summary["error_code_counts"] == {
         "search_empty": 1,

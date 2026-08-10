@@ -157,6 +157,7 @@ class RuntimeMetrics:
                     "total_tokens": 0,
                     "estimated_tokens": 0,
                     "cost_usd": 0.0,
+                    "priced_requests": 0,
                     "operations": {},
                     "usage_sources": set(),
                 },
@@ -173,6 +174,7 @@ class RuntimeMetrics:
                     run[token_type] += value
             if isinstance(cost, (int, float)):
                 run["cost_usd"] += float(cost)
+                run["priced_requests"] += 1
             run["operations"][operation] = run["operations"].get(operation, 0) + 1
             run["usage_sources"].add(str(usage.get("usage_source", "unavailable")))
             self._run_usage.move_to_end(run_id)

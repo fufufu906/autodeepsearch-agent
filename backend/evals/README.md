@@ -174,7 +174,44 @@ uv run python -m evals.validate_preflight_results `
   --write-report evals/results/preflight-deepseek-v4-flash-v1/preflight_validation.json
 ```
 
-持久化阶段会改变Graph编译、状态保存和恢复路径，因此完成持久化后必须重新执行同一组6题，再创建新的正式baseline ID运行72次。
+### deepseek-v4-flash 并发对照v2
+
+第6阶段完成后，使用两份配置进行单变量对照：
+
+- `eval_config.deepseek-v4-flash-serial-v2.yaml`：`RUN_TASK_CONCURRENCY=1`；
+- `eval_config.deepseek-v4-flash-concurrent-v2.yaml`：`RUN_TASK_CONCURRENCY=3`。
+
+模型、问题集、搜索服务、超时、全局并发上限和请求并发保持一致。Runner会在批次
+开始前读取 `/evaluation/runtime-config`；实际后端配置与冻结配置不一致时立即退出，
+不产生不可比较结果。
+
+串行六题预评测：
+
+```powershell
+$env:RUN_TASK_CONCURRENCY = "1"
+uv run python -m evals.runner `
+  --config evals/eval_config.deepseek-v4-flash-serial-v2.yaml `
+  --dataset evals/dataset.pilot.jsonl `
+  --output evals/results/pilot-deepseek-v4-flash-serial-v2 `
+  --repeats 1 `
+  --timeout 900
+```
+
+并发六题预评测需要以 `RUN_TASK_CONCURRENCY=3` 重启后端，再执行：
+
+```powershell
+uv run python -m evals.runner `
+  --config evals/eval_config.deepseek-v4-flash-concurrent-v2.yaml `
+  --dataset evals/dataset.pilot.jsonl `
+  --output evals/results/pilot-deepseek-v4-flash-concurrent-v2 `
+  --repeats 1 `
+  --timeout 900
+```
+
+预评测验收后，将数据集替换为 `evals/dataset.jsonl` 并保留配置中的3次重复，分别
+写入新的正式输出目录。禁止覆盖qwen3.7-max基线或旧DeepSeek预评测。
+
+v2对照属于持久化、并发治理和可观测性完成后的新基线，旧v1结果只保留为历史兼容性证据。
 
 Runner 会为每次运行写入：
 

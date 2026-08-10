@@ -706,6 +706,29 @@ def create_app() -> FastAPI:
         """Expose the single-process stage-five metric snapshot."""
         return app.state.runtime_metrics.snapshot()
 
+    @app.get("/evaluation/runtime-config")
+    def evaluation_runtime_config() -> dict[str, Any]:
+        """Expose the non-secret runtime conditions required for evaluation."""
+        config = app.state.configuration
+        return {
+            "llm_provider": config.llm_provider,
+            "model": config.resolved_model(),
+            "search_api": config.search_api.value,
+            "fetch_full_page": config.fetch_full_page,
+            "max_web_research_loops": config.max_web_research_loops,
+            "llm_timeout_seconds": config.llm_timeout,
+            "task_summary_timeout_seconds": config.task_summary_timeout,
+            "report_timeout_seconds": config.report_timeout,
+            "request_timeout_seconds": config.request_timeout_seconds,
+            "run_task_concurrency": config.run_task_concurrency,
+            "global_search_concurrency": config.global_search_concurrency,
+            "global_llm_concurrency": config.global_llm_concurrency,
+            "global_blocking_workers": config.global_blocking_workers,
+            "notes_enabled": config.enable_notes,
+            "tool_calling_enabled": config.use_tool_calling,
+            "strip_thinking_tokens": config.strip_thinking_tokens,
+        }
+
     @app.get("/research/runs/{run_id}/metrics")
     def run_runtime_metrics(run_id: UUID) -> dict[str, Any]:
         """Return bounded process-lifetime LLM usage for one run."""

@@ -68,12 +68,8 @@ def aggregate_results(results: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
     completed_task_count = sum(
         int(item.get("completed_task_count", 0)) for item in records
     )
-    skipped_task_count = sum(
-        int(item.get("skipped_task_count", 0)) for item in records
-    )
-    error_task_count = sum(
-        int(item.get("error_task_count", 0)) for item in records
-    )
+    skipped_task_count = sum(int(item.get("skipped_task_count", 0)) for item in records)
+    error_task_count = sum(int(item.get("error_task_count", 0)) for item in records)
     task_failure_count = skipped_task_count + error_task_count
 
     durations = [float(item["duration_seconds"]) for item in records]
@@ -82,18 +78,13 @@ def aggregate_results(results: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
         int(item.get("unique_source_count", 0)) for item in records
     )
     source_checked_records = [
-        item
-        for item in records
-        if item.get("accessible_source_count") is not None
+        item for item in records if item.get("accessible_source_count") is not None
     ]
     checked_unique_source_count = sum(
         int(item.get("unique_source_count", 0)) for item in source_checked_records
     )
     accessible_source_count = (
-        sum(
-            int(item["accessible_source_count"])
-            for item in source_checked_records
-        )
+        sum(int(item["accessible_source_count"]) for item in source_checked_records)
         if source_checked_records
         else None
     )
@@ -129,6 +120,27 @@ def aggregate_results(results: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
             int(item["total_tokens"]) for item in token_complete_records
         ) / len(token_complete_records)
 
+    estimated_token_records = [
+        item for item in records if item.get("estimated_tokens") is not None
+    ]
+    average_estimated_tokens = None
+    if estimated_token_records:
+        average_estimated_tokens = sum(
+            int(item["estimated_tokens"]) for item in estimated_token_records
+        ) / len(estimated_token_records)
+
+    cost_complete_records = [
+        item
+        for item in records
+        if item.get("cost_measurement_complete") is True
+        and item.get("cost_usd") is not None
+    ]
+    total_cost_usd = None
+    average_cost_usd = None
+    if cost_complete_records:
+        total_cost_usd = sum(float(item["cost_usd"]) for item in cost_complete_records)
+        average_cost_usd = total_cost_usd / len(cost_complete_records)
+
     unrecovered_exception_run_count = sum(
         bool(item.get("run_has_unrecovered_exception")) for item in records
     )
@@ -146,9 +158,7 @@ def aggregate_results(results: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
         "completed_task_count": completed_task_count,
         "skipped_task_count": skipped_task_count,
         "error_task_count": error_task_count,
-        "task_completion_rate": safe_ratio(
-            completed_task_count, total_task_count
-        ),
+        "task_completion_rate": safe_ratio(completed_task_count, total_task_count),
         "task_exception_rate": safe_ratio(task_failure_count, total_task_count),
         "task_error_rate": safe_ratio(error_task_count, total_task_count),
         "task_skipped_rate": safe_ratio(skipped_task_count, total_task_count),
@@ -176,6 +186,11 @@ def aggregate_results(results: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
         else None,
         "average_total_tokens": average_total_tokens,
         "token_complete_run_count": len(token_complete_records),
+        "average_estimated_tokens": average_estimated_tokens,
+        "estimated_token_run_count": len(estimated_token_records),
+        "total_cost_usd": total_cost_usd,
+        "average_cost_usd": average_cost_usd,
+        "cost_complete_run_count": len(cost_complete_records),
         "unrecovered_exception_run_count": unrecovered_exception_run_count,
         "run_exception_rate": safe_ratio(
             unrecovered_exception_run_count, total_run_count

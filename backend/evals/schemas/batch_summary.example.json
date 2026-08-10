@@ -25,6 +25,11 @@
   "manually_valid_source_ratio": 0.76,
   "average_total_tokens": null,
   "token_complete_run_count": 0,
+  "average_estimated_tokens": null,
+  "estimated_token_run_count": 0,
+  "total_cost_usd": null,
+  "average_cost_usd": null,
+  "cost_complete_run_count": 0,
   "unrecovered_exception_run_count": 4,
   "run_exception_rate": 0.1667,
   "error_code_counts": {

@@ -150,6 +150,15 @@ def test_provider_usage_and_estimate_are_never_conflated(tmp_path: Path) -> None
     assert run["total_tokens"] == 150
     assert run["estimated_tokens"] == 3
     assert run["usage_sources"] == ["estimated", "provider"]
+    assert run["priced_requests"] == 1
+
+    cjk_estimate = tracker.record(
+        run_id="run-cjk-estimate",
+        operation="planner",
+        input_text="研究AI",
+        output_text="结果",
+    )
+    assert cjk_estimate.estimated_tokens == 5
 
 
 def test_sensitive_values_are_redacted_recursively() -> None:

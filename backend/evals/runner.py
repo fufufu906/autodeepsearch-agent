@@ -49,6 +49,7 @@ class RunnerSettings:
     timeout_seconds: float
     output_dir: Path
     repeat_count: int
+    expected_runtime: dict[str, Any] | None = None
     resume: bool = True
     check_sources: bool = False
     source_timeout_seconds: float = 10.0
@@ -62,6 +63,10 @@ class RunState:
     question: EvaluationQuestion
     repeat_index: int
     started_at: str
+    backend_run_id: str | None = None
+    backend_thread_id: str | None = None
+    trace_id: str | None = None
+    run_metrics: dict[str, Any] | None = None
     tasks: dict[int, dict[str, Any]] = field(default_factory=dict)
     source_texts: list[str] = field(default_factory=list)
     event_types: list[str] = field(default_factory=list)
@@ -125,9 +130,7 @@ def atomic_write_text(path: Path, value: str) -> None:
 
 def append_jsonl(file: TextIO, value: dict[str, Any]) -> None:
     """Append and flush one sanitized JSONL record immediately."""
-    file.write(
-        json.dumps(redact_sensitive_data(value), ensure_ascii=False) + "\n"
-    )
+    file.write(json.dumps(redact_sensitive_data(value), ensure_ascii=False) + "\n")
     file.flush()
 
 
@@ -199,6 +202,15 @@ def consume_event(state: RunState, event: dict[str, Any]) -> None:
     """Update one run state from a parsed SSE event."""
     event_type = str(event.get("types") or event.get("type") or "unknown")
     state.event_types.append(event_type)
+
+    if event_type == "run_created":
+        run_id = event.get("run_id")
+        thread_id = event.get("thread_id")
+        trace_id = event.get("trace_id")
+        state.backend_run_id = str(run_id) if run_id else None
+        state.backend_thread_id = str(thread_id) if thread_id else None
+        state.trace_id = str(trace_id) if trace_id else None
+        return
 
     if event_type == "todo_list":
         for raw_task in event.get("tasks", []):
@@ -303,6 +315,95 @@ def _exception_message(exc: BaseException) -> str:
     return str(redact_sensitive_data(f"{type(exc).__name__}: {exc}"))
 
 
+def _run_metrics_url(stream_url: str, backend_run_id: str) -> str:
+    """Build the per-run metrics endpoint beside the research stream URL."""
+    url = httpx.URL(stream_url)
+    stream_suffix = "/research/stream"
+    if not url.path.endswith(stream_suffix):
+        raise ValueError("research stream URL must end with /research/stream")
+    prefix = url.path.removesuffix(stream_suffix).rstrip("/")
+    path = f"{prefix}/research/runs/{backend_run_id}/metrics"
+    return str(url.copy_with(path=path, query=None, fragment=None))
+
+
+def _runtime_config_url(stream_url: str) -> str:
+    """Build the safe evaluation configuration endpoint URL."""
+    url = httpx.URL(stream_url)
+    stream_suffix = "/research/stream"
+    if not url.path.endswith(stream_suffix):
+        raise ValueError("research stream URL must end with /research/stream")
+    prefix = url.path.removesuffix(stream_suffix).rstrip("/")
+    return str(
+        url.copy_with(
+            path=f"{prefix}/evaluation/runtime-config",
+            query=None,
+            fragment=None,
+        )
+    )
+
+
+async def validate_backend_runtime(
+    client: httpx.AsyncClient,
+    settings: RunnerSettings,
+) -> dict[str, Any] | None:
+    """Fail before the batch when frozen and actual runtime settings differ."""
+    if settings.expected_runtime is None:
+        return None
+    try:
+        response = await client.get(_runtime_config_url(settings.url), timeout=10.0)
+        response.raise_for_status()
+        actual = response.json()
+    except (httpx.HTTPError, json.JSONDecodeError) as exc:
+        raise ValueError(
+            f"cannot validate backend runtime: {_exception_message(exc)}"
+        ) from exc
+    if not isinstance(actual, dict):
+        raise ValueError("runtime configuration response must be a JSON object")
+    mismatches = {
+        key: {"expected": expected, "actual": actual.get(key)}
+        for key, expected in settings.expected_runtime.items()
+        if actual.get(key) != expected
+    }
+    if mismatches:
+        details = ", ".join(
+            f"{key}={values['actual']!r} (expected {values['expected']!r})"
+            for key, values in sorted(mismatches.items())
+        )
+        raise ValueError(f"backend runtime does not match frozen evaluation: {details}")
+    return actual
+
+
+async def _fetch_run_metrics(
+    *,
+    client: httpx.AsyncClient,
+    state: RunState,
+    settings: RunnerSettings,
+) -> None:
+    """Fetch bounded per-run LLM usage without changing research success."""
+    if state.backend_run_id is None:
+        return
+    try:
+        response = await client.get(
+            _run_metrics_url(settings.url, state.backend_run_id),
+            timeout=10.0,
+        )
+        if response.status_code == 404:
+            return
+        response.raise_for_status()
+        payload = response.json()
+        if not isinstance(payload, dict):
+            raise ValueError("run metrics response must be a JSON object")
+        state.run_metrics = redact_sensitive_data(payload)
+    except (httpx.HTTPError, json.JSONDecodeError, ValueError) as exc:
+        add_error(
+            state,
+            scope="runner",
+            code="metrics_unavailable",
+            message=_exception_message(exc),
+            recovered=True,
+        )
+
+
 async def _consume_research_stream(
     *,
     client: httpx.AsyncClient,
@@ -376,6 +477,88 @@ async def _run_source_checks(
     return results
 
 
+def _non_negative_metric(value: Any) -> int | None:
+    """Normalize one non-negative integer returned by the metrics endpoint."""
+    if isinstance(value, bool):
+        return None
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed >= 0 else None
+
+
+def _token_result_fields(metrics: dict[str, Any] | None) -> dict[str, Any]:
+    """Map runtime usage into the frozen evaluation token fields."""
+    unavailable = {
+        "prompt_tokens": None,
+        "completion_tokens": None,
+        "total_tokens": None,
+        "estimated_tokens": None,
+        "token_measurement_method": "unavailable",
+        "token_measurement_complete": False,
+        "token_usage_sources": [],
+        "llm_request_count": 0,
+        "llm_operations": {},
+        "cost_usd": None,
+        "cost_measurement_complete": False,
+    }
+    if metrics is None:
+        return unavailable
+
+    raw_sources = metrics.get("usage_sources")
+    if not isinstance(raw_sources, list):
+        raw_sources = []
+    sources = {str(source) for source in raw_sources if isinstance(source, str)}
+    requests = _non_negative_metric(metrics.get("requests")) or 0
+    has_provider_usage = "provider" in sources
+    has_estimate = "estimated" in sources
+    method = "unavailable"
+    if has_provider_usage:
+        method = "provider_usage"
+    elif has_estimate:
+        method = "char_estimate_v1"
+
+    priced_requests = _non_negative_metric(metrics.get("priced_requests")) or 0
+    cost_complete = requests > 0 and priced_requests == requests
+    raw_cost = metrics.get("cost_usd")
+    cost = (
+        float(raw_cost)
+        if cost_complete and isinstance(raw_cost, (int, float))
+        else None
+    )
+    operations = metrics.get("operations")
+    return {
+        "prompt_tokens": (
+            _non_negative_metric(metrics.get("prompt_tokens"))
+            if has_provider_usage
+            else None
+        ),
+        "completion_tokens": (
+            _non_negative_metric(metrics.get("completion_tokens"))
+            if has_provider_usage
+            else None
+        ),
+        "total_tokens": (
+            _non_negative_metric(metrics.get("total_tokens"))
+            if has_provider_usage
+            else None
+        ),
+        "estimated_tokens": (
+            _non_negative_metric(metrics.get("estimated_tokens"))
+            if has_estimate
+            else None
+        ),
+        "token_measurement_method": method,
+        "token_measurement_complete": requests > 0 and sources == {"provider"},
+        "token_usage_sources": sorted(sources),
+        "llm_request_count": requests,
+        "llm_operations": dict(operations) if isinstance(operations, dict) else {},
+        "cost_usd": cost,
+        "cost_measurement_complete": cost_complete,
+    }
+
+
 def build_result(
     state: RunState,
     settings: RunnerSettings,
@@ -383,9 +566,10 @@ def build_result(
 ) -> dict[str, Any]:
     """Build one schema-versioned result from accumulated stream state."""
     task_counts = calculate_task_counts(state.tasks)
-    task_completion_ratio = safe_ratio(
-        task_counts["completed_task_count"], task_counts["task_count"]
-    ) or 0.0
+    task_completion_ratio = (
+        safe_ratio(task_counts["completed_task_count"], task_counts["task_count"])
+        or 0.0
+    )
     urls = unique_urls(state.source_texts)
     accessible_source_count = (
         sum(bool(item["accessible"]) for item in source_checks)
@@ -393,11 +577,9 @@ def build_result(
         else None
     )
     run_has_unrecovered_exception = (
-        state.http_status is not None
-        and not 200 <= state.http_status < 300
+        state.http_status is not None and not 200 <= state.http_status < 300
     ) or any(
-        error["scope"] == "run" and not error["recovered"]
-        for error in state.errors
+        error["scope"] == "run" and not error["recovered"] for error in state.errors
     )
     run_success = calculate_run_success(
         task_count=task_counts["task_count"],
@@ -406,10 +588,14 @@ def build_result(
         final_report_nonempty=bool(state.final_report.strip()),
         received_done=state.received_done,
     )
+    token_fields = _token_result_fields(state.run_metrics)
     return {
         "schema_version": 1,
         "baseline_id": settings.baseline_id,
         "run_id": state.run_id,
+        "backend_run_id": state.backend_run_id,
+        "backend_thread_id": state.backend_thread_id,
+        "trace_id": state.trace_id,
         "question_id": state.question.question_id,
         "question": state.question.question,
         "category": state.question.category,
@@ -420,6 +606,7 @@ def build_result(
         "repeat_index": state.repeat_index,
         "git_commit": settings.git_commit,
         "runner_git_commit": settings.runner_git_commit,
+        "frozen_runtime": settings.expected_runtime,
         "started_at": state.started_at,
         "finished_at": state.finished_at or now_iso(),
         "duration_seconds": state.duration_seconds or 0.0,
@@ -447,14 +634,19 @@ def build_result(
         "manually_checked_source_count": None,
         "manually_valid_source_count": None,
         "manually_valid_source_ratio": None,
-        "prompt_tokens": None,
-        "completion_tokens": None,
-        "total_tokens": None,
+        "prompt_tokens": token_fields["prompt_tokens"],
+        "completion_tokens": token_fields["completion_tokens"],
+        "total_tokens": token_fields["total_tokens"],
         "prompt_chars": None,
         "output_chars": None,
-        "estimated_tokens": None,
-        "token_measurement_method": "unavailable",
-        "token_measurement_complete": False,
+        "estimated_tokens": token_fields["estimated_tokens"],
+        "token_measurement_method": token_fields["token_measurement_method"],
+        "token_measurement_complete": token_fields["token_measurement_complete"],
+        "token_usage_sources": token_fields["token_usage_sources"],
+        "llm_request_count": token_fields["llm_request_count"],
+        "llm_operations": token_fields["llm_operations"],
+        "cost_usd": token_fields["cost_usd"],
+        "cost_measurement_complete": token_fields["cost_measurement_complete"],
         "run_has_unrecovered_exception": bool(run_has_unrecovered_exception),
         "errors": state.errors,
         "event_types": state.event_types,
@@ -515,8 +707,7 @@ async def run_question(
                     scope="run",
                     code="unknown",
                     message=(
-                        "evaluation run exceeded "
-                        f"{settings.timeout_seconds:g} seconds"
+                        f"evaluation run exceeded {settings.timeout_seconds:g} seconds"
                     ),
                     recovered=False,
                 )
@@ -538,6 +729,11 @@ async def run_question(
                     message=_exception_message(exc),
                     recovered=False,
                 )
+        await _fetch_run_metrics(
+            client=client,
+            state=state,
+            settings=settings,
+        )
     finally:
         if owns_client:
             await client.aclose()
@@ -585,11 +781,13 @@ def write_batch_summary(
         "baseline_id": settings.baseline_id,
         "git_commit": settings.git_commit,
         "runner_git_commit": settings.runner_git_commit,
+        "frozen_runtime": settings.expected_runtime,
         "generated_at": now_iso(),
         **aggregate_results(results),
         "limitations": [
             "P95 is a small evaluation-set baseline, not a production SLA.",
-            "Token usage remains unavailable until every LLM call exposes usage.",
+            "Provider tokens and estimated tokens are reported separately.",
+            "Cost is reported only when every LLM request has verified pricing.",
         ],
     }
     atomic_write_json(output_dir / "batch_summary.json", summary)
@@ -664,6 +862,41 @@ def load_settings(args: argparse.Namespace) -> RunnerSettings:
         configured_repeats = int(
             raw_config["execution"]["repeated_runs_per_selected_question"]
         )
+        runtime_config = raw_config.get("runtime") or {}
+        if not isinstance(runtime_config, dict):
+            raise TypeError("runtime must be a mapping")
+        expected_runtime = {
+            "llm_provider": str(raw_config["llm"]["provider"]),
+            "model": str(raw_config["llm"]["model"]),
+            "search_api": search_api,
+            "fetch_full_page": bool(raw_config["search"]["fetch_full_page"]),
+            "max_web_research_loops": int(
+                raw_config["workflow"]["max_web_research_loops"]
+            ),
+            "llm_timeout_seconds": int(raw_config["workflow"]["llm_timeout_seconds"]),
+            "task_summary_timeout_seconds": int(
+                raw_config["workflow"]["task_summary_timeout_seconds"]
+            ),
+            "report_timeout_seconds": int(
+                raw_config["workflow"]["report_timeout_seconds"]
+            ),
+            "notes_enabled": bool(raw_config["features"]["notes_enabled"]),
+            "tool_calling_enabled": bool(
+                raw_config["features"]["tool_calling_enabled"]
+            ),
+            "strip_thinking_tokens": bool(
+                raw_config["features"]["strip_thinking_tokens"]
+            ),
+        }
+        for key in (
+            "request_timeout_seconds",
+            "run_task_concurrency",
+            "global_search_concurrency",
+            "global_llm_concurrency",
+            "global_blocking_workers",
+        ):
+            if key in runtime_config:
+                expected_runtime[key] = int(runtime_config[key])
     except (OSError, KeyError, TypeError, ValueError, yaml.YAMLError) as exc:
         raise ValueError(f"invalid evaluation config {config_path}: {exc}") from exc
 
@@ -693,6 +926,7 @@ def load_settings(args: argparse.Namespace) -> RunnerSettings:
         timeout_seconds=args.timeout,
         output_dir=args.output.resolve(),
         repeat_count=repeat_count,
+        expected_runtime=expected_runtime,
         resume=args.resume,
         check_sources=args.check_sources,
         source_timeout_seconds=args.source_timeout,
@@ -726,7 +960,12 @@ async def main_async(args: argparse.Namespace) -> int:
     """Load inputs, execute the batch, and return a process status."""
     settings = load_settings(args)
     questions = load_dataset(args.dataset.resolve(), args.question_id)
-    results = await run_batch(questions, settings)
+    async with httpx.AsyncClient(
+        timeout=httpx.Timeout(None, connect=30.0),
+        trust_env=False,
+    ) as client:
+        await validate_backend_runtime(client, settings)
+        results = await run_batch(questions, settings, client=client)
     return 0 if all(item.get("run_success") for item in results) else 1
 
 
@@ -735,9 +974,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return asyncio.run(main_async(parse_args(argv)))
     except KeyboardInterrupt:
-        sys.stderr.write(
-            "evaluation interrupted; completed results were preserved\n"
-        )
+        sys.stderr.write("evaluation interrupted; completed results were preserved\n")
         return 130
     except (DatasetError, ValueError, subprocess.CalledProcessError) as exc:
         sys.stderr.write(f"evaluation configuration error: {exc}\n")

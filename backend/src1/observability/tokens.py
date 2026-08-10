@@ -125,7 +125,7 @@ class TokenUsageTracker:
                 usage_source="provider",
             )
         if self.enable_estimation:
-            estimated = math.ceil((len(input_text) + len(output_text)) / 4)
+            estimated = _estimate_tokens(input_text + output_text)
             return TokenUsage(estimated_tokens=estimated, usage_source="estimated")
         return TokenUsage()
 
@@ -152,3 +152,12 @@ def _non_negative_int(value: Any) -> int | None:
     except (TypeError, ValueError):
         return None
     return parsed if parsed >= 0 else None
+
+
+def _estimate_tokens(text: str) -> int:
+    """Apply the frozen CJK-plus-four-characters evaluation estimate."""
+    cjk_chars = sum(
+        "\u3400" <= character <= "\u9fff" or "\uf900" <= character <= "\ufaff"
+        for character in text
+    )
+    return cjk_chars + math.ceil((len(text) - cjk_chars) / 4)

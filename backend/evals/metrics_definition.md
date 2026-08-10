@@ -191,6 +191,23 @@ estimated_tokens = CJK字符数 + ceil(非CJK字符数 / 4)
 
 估算值只能写入 `estimated_tokens`，不能写入 `total_tokens`。如果只掌握最终报告长度，Token统计方法必须为 `unavailable`，因为最终报告不能代表完整调用成本。
 
+Runner在收到 `run_created` 后保存后端UUID，并在研究结束后读取
+`/research/runs/{run_id}/metrics`。如果一次运行同时包含Provider usage和估算值，
+可以保留两组部分数据，但 `token_measurement_complete` 必须为 `false`，该运行不得进入
+真实Token平均值。
+
+### 5.1 费用
+
+费用只能根据受版本控制的价格表计算。只有每次LLM请求都获得已验证价格时，才设置：
+
+```text
+cost_measurement_complete = true
+cost_usd = 本次运行全部LLM请求费用之和
+```
+
+未知模型价格、部分请求缺少usage或混合估算时，`cost_usd`为`null`。零费用和未知费用
+不得混为一谈。
+
 ## 6. 异常率
 
 ### 6.1 运行异常率
