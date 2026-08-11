@@ -213,6 +213,24 @@ uv run python -m evals.runner `
 
 v2对照属于持久化、并发治理和可观测性完成后的新基线，旧v1结果只保留为历史兼容性证据。
 
+2026-08-11已完成串行与并发各72次正式运行。使用下列命令验收覆盖、事件、报告、汇总、冻结配置和敏感信息：
+
+```powershell
+uv run python -m evals.validate_batch_results `
+  --dataset evals/dataset.jsonl `
+  --output evals/results/baseline-deepseek-v4-flash-serial-v2 `
+  --expected-repeats 3 `
+  --timeout 900
+
+uv run python -m evals.validate_batch_results `
+  --dataset evals/dataset.jsonl `
+  --output evals/results/baseline-deepseek-v4-flash-concurrent-v2 `
+  --expected-repeats 3 `
+  --timeout 900
+```
+
+两组均有67/72次严格成功。5个问题/重复配对受到主机休眠的墙钟污染；原始记录全部保留，只有明确标注的67对耗时敏感性分析排除这些配对。
+
 Runner 会为每次运行写入：
 
 - `events/<run_id>.jsonl`：收到后立即刷新的 SSE 事件；
@@ -247,6 +265,11 @@ uv run python -m evals.manual_source_review `
 
 第7天报告产物：
 
+- `baseline_report_deepseek_v4_flash_v2.md`：144次对照评测的正式技术报告；
+- `baseline_report_deepseek_v4_flash_v2.html`：由标准报告构建器生成的自包含HTML；
+- `baseline_comparison_deepseek_v4_flash_v2.json`：原始指标、67对敏感性分析和来源审计清单；
+- `optimization_backlog_deepseek_v4_flash_v2.json`：基于本轮证据排序的优化清单；
+- `resume_metrics_deepseek_v4_flash_v2.md`：可用于简历的量化表述和使用边界；
 - `baseline_report_qwen37_max_v1.md`：完整15节基线报告；
 - `baseline_report_qwen37_max_v1_artifact.json`：通过Data Analytics校验的可视化报告；
 - `optimization_backlog_qwen37_max_v1.json`：按影响和工作量排序的P0–P3清单；

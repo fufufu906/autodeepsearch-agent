@@ -1,0 +1,475 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-08-11T15:56:16+08:00",
+  "runner_git_commit": "c969ec51b49b3dcb2ae4cb83e1e1147d1d663e67",
+  "dataset_sha256": "1302604905a1b9880767e7f06a3107bc20d940468c616dccee5f69720e64e55a",
+  "pair_count": 72,
+  "host_suspend_threshold_seconds": 1800.0,
+  "raw": {
+    "serial": {
+      "run_count": 72,
+      "successful_run_count": 67,
+      "run_completion_rate": 0.9305555555555556,
+      "total_task_count": 343,
+      "completed_task_count": 337,
+      "task_completion_rate": 0.9825072886297376,
+      "average_duration_seconds": 300.03168055555557,
+      "median_duration_seconds": 167.5685,
+      "p95_duration_seconds": 385.08,
+      "token_complete_run_count": 67,
+      "average_total_tokens": 33049.41791044776,
+      "unrecovered_exception_run_count": 2
+    },
+    "concurrent": {
+      "run_count": 72,
+      "successful_run_count": 67,
+      "run_completion_rate": 0.9305555555555556,
+      "total_task_count": 340,
+      "completed_task_count": 334,
+      "task_completion_rate": 0.9823529411764705,
+      "average_duration_seconds": 913.6165972222223,
+      "median_duration_seconds": 99.8475,
+      "p95_duration_seconds": 217.115,
+      "token_complete_run_count": 69,
+      "average_total_tokens": 32843.565217391304,
+      "unrecovered_exception_run_count": 3
+    }
+  },
+  "host_suspend_affected_runs": [
+    {
+      "mode": "serial",
+      "run_id": "eval-baseline-deepseek-v4-flash-serial-v2_tech001_002",
+      "question_id": "tech001",
+      "repeat_index": 2,
+      "duration_seconds": 3025.675,
+      "duration_end_reason": "timeout"
+    },
+    {
+      "mode": "serial",
+      "run_id": "eval-baseline-deepseek-v4-flash-serial-v2_trend004_001",
+      "question_id": "trend004",
+      "repeat_index": 1,
+      "duration_seconds": 5794.089,
+      "duration_end_reason": "timeout"
+    },
+    {
+      "mode": "concurrent",
+      "run_id": "eval-baseline-deepseek-v4-flash-concurrent-v2_academic001_003",
+      "question_id": "academic001",
+      "repeat_index": 3,
+      "duration_seconds": 11344.633,
+      "duration_end_reason": "timeout"
+    },
+    {
+      "mode": "concurrent",
+      "run_id": "eval-baseline-deepseek-v4-flash-concurrent-v2_trend002_001",
+      "question_id": "trend002",
+      "repeat_index": 1,
+      "duration_seconds": 39854.901,
+      "duration_end_reason": "timeout"
+    },
+    {
+      "mode": "concurrent",
+      "run_id": "eval-baseline-deepseek-v4-flash-concurrent-v2_trend003_001",
+      "question_id": "trend003",
+      "repeat_index": 1,
+      "duration_seconds": 6926.215,
+      "duration_end_reason": "timeout"
+    }
+  ],
+  "paired_sensitivity": {
+    "definition": "Exclude a question/repeat pair only when either wall-clock duration exceeds 1800 seconds; all raw reliability metrics retain every run.",
+    "pair_count": 67,
+    "serial": {
+      "run_count": 67,
+      "successful_run_count": 64,
+      "run_completion_rate": 0.9552238805970149,
+      "total_task_count": 318,
+      "completed_task_count": 312,
+      "task_completion_rate": 0.9811320754716981,
+      "average_duration_seconds": 181.45973134328358,
+      "median_duration_seconds": 165.417,
+      "p95_duration_seconds": 324.686,
+      "token_complete_run_count": 62,
+      "average_total_tokens": 33002.48387096774,
+      "unrecovered_exception_run_count": 0
+    },
+    "concurrent": {
+      "run_count": 67,
+      "successful_run_count": 65,
+      "run_completion_rate": 0.9701492537313433,
+      "total_task_count": 321,
+      "completed_task_count": 316,
+      "task_completion_rate": 0.9844236760124611,
+      "average_duration_seconds": 110.37650746268656,
+      "median_duration_seconds": 97.775,
+      "p95_duration_seconds": 188.189,
+      "token_complete_run_count": 66,
+      "average_total_tokens": 33116.333333333336,
+      "unrecovered_exception_run_count": 0
+    },
+    "concurrent_faster_pair_count": 60,
+    "serial_faster_pair_count": 7,
+    "average_duration_reduction": 0.39173001830429544,
+    "median_duration_reduction": 0.40891806767140015,
+    "p95_duration_reduction": 0.4203969373487,
+    "category_duration_rows": [
+      {
+        "category": "technology",
+        "category_label": "技术对比",
+        "mode": "串行",
+        "pair_count": 11,
+        "average_duration_seconds": 180.49
+      },
+      {
+        "category": "technology",
+        "category_label": "技术对比",
+        "mode": "并发",
+        "pair_count": 11,
+        "average_duration_seconds": 111.749
+      },
+      {
+        "category": "technology_trend",
+        "category_label": "技术动态",
+        "mode": "串行",
+        "pair_count": 9,
+        "average_duration_seconds": 159.319
+      },
+      {
+        "category": "technology_trend",
+        "category_label": "技术动态",
+        "mode": "并发",
+        "pair_count": 9,
+        "average_duration_seconds": 91.67
+      },
+      {
+        "category": "product_research",
+        "category_label": "产品调研",
+        "mode": "串行",
+        "pair_count": 12,
+        "average_duration_seconds": 223.588
+      },
+      {
+        "category": "product_research",
+        "category_label": "产品调研",
+        "mode": "并发",
+        "pair_count": 12,
+        "average_duration_seconds": 114.713
+      },
+      {
+        "category": "academic_research",
+        "category_label": "学术研究",
+        "mode": "串行",
+        "pair_count": 11,
+        "average_duration_seconds": 159.85
+      },
+      {
+        "category": "academic_research",
+        "category_label": "学术研究",
+        "mode": "并发",
+        "pair_count": 11,
+        "average_duration_seconds": 105.3
+      },
+      {
+        "category": "business_analysis",
+        "category_label": "商业分析",
+        "mode": "串行",
+        "pair_count": 12,
+        "average_duration_seconds": 210.456
+      },
+      {
+        "category": "business_analysis",
+        "category_label": "商业分析",
+        "mode": "并发",
+        "pair_count": 12,
+        "average_duration_seconds": 138.93
+      },
+      {
+        "category": "fact_check",
+        "category_label": "事实核查",
+        "mode": "串行",
+        "pair_count": 12,
+        "average_duration_seconds": 147.638
+      },
+      {
+        "category": "fact_check",
+        "category_label": "事实核查",
+        "mode": "并发",
+        "pair_count": 12,
+        "average_duration_seconds": 94.911
+      }
+    ]
+  },
+  "source_audit": {
+    "serial": {
+      "schema_version": 1,
+      "generated_at": "2026-08-11T15:43:27+08:00",
+      "scope": "successful_runs_only",
+      "total_run_count": 72,
+      "successful_run_count": 67,
+      "excluded_failed_run_count": 5,
+      "checked_source_count": 1320,
+      "accessible_source_count": 1044,
+      "accessible_source_ratio": 0.7909090909090909,
+      "status_code_counts": {
+        "200": 1038,
+        "202": 6,
+        "403": 248,
+        "404": 1,
+        "429": 18,
+        "999": 3,
+        "transport_error": 6
+      },
+      "manual_review_item_count": 201,
+      "manual_review_completed_count": 0,
+      "manual_valid_source_ratio": null,
+      "category_summary": [
+        {
+          "category": "academic_research",
+          "checked_source_count": 236,
+          "accessible_source_count": 186,
+          "accessible_source_ratio": 0.788135593220339
+        },
+        {
+          "category": "business_analysis",
+          "checked_source_count": 210,
+          "accessible_source_count": 168,
+          "accessible_source_ratio": 0.8
+        },
+        {
+          "category": "fact_check",
+          "checked_source_count": 247,
+          "accessible_source_count": 170,
+          "accessible_source_ratio": 0.6882591093117408
+        },
+        {
+          "category": "product_research",
+          "checked_source_count": 212,
+          "accessible_source_count": 186,
+          "accessible_source_ratio": 0.8773584905660378
+        },
+        {
+          "category": "technology",
+          "checked_source_count": 201,
+          "accessible_source_count": 158,
+          "accessible_source_ratio": 0.7860696517412935
+        },
+        {
+          "category": "technology_trend",
+          "checked_source_count": 214,
+          "accessible_source_count": 176,
+          "accessible_source_ratio": 0.822429906542056
+        }
+      ],
+      "limitations": [
+        "Only successful runs had sources and were included in source checks.",
+        "Automatic accessibility does not establish relevance or claim support.",
+        "Manual review fields are intentionally empty until human annotation.",
+        "Cross-run URLs are checked separately by the frozen metric definition."
+      ]
+    },
+    "concurrent": {
+      "schema_version": 1,
+      "generated_at": "2026-08-11T15:48:23+08:00",
+      "scope": "successful_runs_only",
+      "total_run_count": 72,
+      "successful_run_count": 67,
+      "excluded_failed_run_count": 5,
+      "checked_source_count": 1290,
+      "accessible_source_count": 1036,
+      "accessible_source_ratio": 0.8031007751937984,
+      "status_code_counts": {
+        "200": 1028,
+        "202": 8,
+        "403": 226,
+        "404": 1,
+        "429": 17,
+        "460": 1,
+        "500": 2,
+        "999": 1,
+        "transport_error": 6
+      },
+      "manual_review_item_count": 201,
+      "manual_review_completed_count": 0,
+      "manual_valid_source_ratio": null,
+      "category_summary": [
+        {
+          "category": "academic_research",
+          "checked_source_count": 227,
+          "accessible_source_count": 189,
+          "accessible_source_ratio": 0.8325991189427313
+        },
+        {
+          "category": "business_analysis",
+          "checked_source_count": 193,
+          "accessible_source_count": 163,
+          "accessible_source_ratio": 0.844559585492228
+        },
+        {
+          "category": "fact_check",
+          "checked_source_count": 251,
+          "accessible_source_count": 180,
+          "accessible_source_ratio": 0.7171314741035857
+        },
+        {
+          "category": "product_research",
+          "checked_source_count": 219,
+          "accessible_source_count": 187,
+          "accessible_source_ratio": 0.8538812785388128
+        },
+        {
+          "category": "technology",
+          "checked_source_count": 211,
+          "accessible_source_count": 167,
+          "accessible_source_ratio": 0.7914691943127962
+        },
+        {
+          "category": "technology_trend",
+          "checked_source_count": 189,
+          "accessible_source_count": 150,
+          "accessible_source_ratio": 0.7936507936507936
+        }
+      ],
+      "limitations": [
+        "Only successful runs had sources and were included in source checks.",
+        "Automatic accessibility does not establish relevance or claim support.",
+        "Manual review fields are intentionally empty until human annotation.",
+        "Cross-run URLs are checked separately by the frozen metric definition."
+      ]
+    },
+    "serial_assisted_review": {
+      "schema_version": 1,
+      "generated_at": "2026-08-11T15:53:53+08:00",
+      "review_method": "codex_assisted_citation_grounded_review",
+      "human_verified": false,
+      "reviewed_source_count": 201,
+      "accessible_source_count": 165,
+      "relevant_source_count": 70,
+      "supports_claim_source_count": 70,
+      "official_or_primary_source_count": 28,
+      "valid_source_count": 57,
+      "assisted_valid_source_ratio": 0.2835820895522388,
+      "category_summary": [
+        {
+          "category": "academic_research",
+          "reviewed_source_count": 33,
+          "valid_source_count": 16,
+          "assisted_valid_source_ratio": 0.48484848484848486
+        },
+        {
+          "category": "business_analysis",
+          "reviewed_source_count": 30,
+          "valid_source_count": 7,
+          "assisted_valid_source_ratio": 0.23333333333333334
+        },
+        {
+          "category": "fact_check",
+          "reviewed_source_count": 36,
+          "valid_source_count": 12,
+          "assisted_valid_source_ratio": 0.3333333333333333
+        },
+        {
+          "category": "product_research",
+          "reviewed_source_count": 36,
+          "valid_source_count": 11,
+          "assisted_valid_source_ratio": 0.3055555555555556
+        },
+        {
+          "category": "technology",
+          "reviewed_source_count": 33,
+          "valid_source_count": 2,
+          "assisted_valid_source_ratio": 0.06060606060606061
+        },
+        {
+          "category": "technology_trend",
+          "reviewed_source_count": 33,
+          "valid_source_count": 9,
+          "assisted_valid_source_ratio": 0.2727272727272727
+        }
+      ],
+      "valid_definition": "automatic_accessible AND cited_in_final_report_body AND NOT exact_duplicate",
+      "limitations": [
+        "This is a Codex-assisted review, not a completed human review.",
+        "Citation presence is a reproducible proxy for relevance and support; the source page was not semantically verified claim by claim.",
+        "Duplicate detection covers the frozen canonical-URL sample only.",
+        "Only sources sampled from successful runs were reviewed."
+      ]
+    },
+    "concurrent_assisted_review": {
+      "schema_version": 1,
+      "generated_at": "2026-08-11T15:53:54+08:00",
+      "review_method": "codex_assisted_citation_grounded_review",
+      "human_verified": false,
+      "reviewed_source_count": 201,
+      "accessible_source_count": 169,
+      "relevant_source_count": 51,
+      "supports_claim_source_count": 51,
+      "official_or_primary_source_count": 28,
+      "valid_source_count": 37,
+      "assisted_valid_source_ratio": 0.18407960199004975,
+      "category_summary": [
+        {
+          "category": "academic_research",
+          "reviewed_source_count": 33,
+          "valid_source_count": 5,
+          "assisted_valid_source_ratio": 0.15151515151515152
+        },
+        {
+          "category": "business_analysis",
+          "reviewed_source_count": 30,
+          "valid_source_count": 3,
+          "assisted_valid_source_ratio": 0.1
+        },
+        {
+          "category": "fact_check",
+          "reviewed_source_count": 36,
+          "valid_source_count": 7,
+          "assisted_valid_source_ratio": 0.19444444444444445
+        },
+        {
+          "category": "product_research",
+          "reviewed_source_count": 36,
+          "valid_source_count": 3,
+          "assisted_valid_source_ratio": 0.08333333333333333
+        },
+        {
+          "category": "technology",
+          "reviewed_source_count": 36,
+          "valid_source_count": 4,
+          "assisted_valid_source_ratio": 0.1111111111111111
+        },
+        {
+          "category": "technology_trend",
+          "reviewed_source_count": 30,
+          "valid_source_count": 15,
+          "assisted_valid_source_ratio": 0.5
+        }
+      ],
+      "valid_definition": "automatic_accessible AND cited_in_final_report_body AND NOT exact_duplicate",
+      "limitations": [
+        "This is a Codex-assisted review, not a completed human review.",
+        "Citation presence is a reproducible proxy for relevance and support; the source page was not semantically verified claim by claim.",
+        "Duplicate detection covers the frozen canonical-URL sample only.",
+        "Only sources sampled from successful runs were reviewed."
+      ]
+    }
+  },
+  "failure_codes": {
+    "serial": {
+      "search_empty": 4,
+      "unknown": 4
+    },
+    "concurrent": {
+      "unknown": 6,
+      "search_empty": 3
+    }
+  },
+  "limitations": [
+    "Raw concurrent average duration is dominated by documented host suspension.",
+    "The 67-pair sensitivity analysis is secondary and does not replace raw metrics.",
+    "P95 is a small evaluation-set statistic, not a production SLA.",
+    "Source accessibility does not establish semantic correctness.",
+    "Assisted source review is citation-grounded but human_verified=false.",
+    "Cost remains null because verified model pricing is unavailable."
+  ]
+}

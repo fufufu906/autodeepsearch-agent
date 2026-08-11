@@ -13,9 +13,7 @@ from urllib.parse import urlsplit
 
 from evals.source_audit import atomic_write_json, now_iso
 
-REFERENCE_PATTERN = re.compile(
-    r"^\[([0-9]+(?:\.[0-9]+)?)\].*?(https?://\S+)\s*$"
-)
+REFERENCE_PATTERN = re.compile(r"^\[([0-9]+(?:\.[0-9]+)?)\].*?(https?://\S+)\s*$")
 CITATION_PATTERN = re.compile(r"\[([0-9]+(?:\.[0-9]+)?)\]")
 
 OFFICIAL_DOMAIN_SUFFIXES = (
@@ -127,8 +125,7 @@ def review_record(
         )
     else:
         notes = (
-            "该URL未在最终报告正文形成可定位引用，因此不计入支持报告观点的"
-            "有效来源。"
+            "该URL未在最终报告正文形成可定位引用，因此不计入支持报告观点的有效来源。"
         )
     if not accessible:
         notes += " 自动访问检查未通过，可能包含反爬或限流误判。"
@@ -164,8 +161,7 @@ def build_reviews(
                 report_path.read_text(encoding="utf-8")
             )
     return [
-        review_record(item, citations_by_run[str(item["run_id"])])
-        for item in queue
+        review_record(item, citations_by_run[str(item["run_id"])]) for item in queue
     ]
 
 
@@ -200,9 +196,7 @@ def summarize_reviews(reviews: list[dict[str, Any]]) -> dict[str, Any]:
                 "reviewed_source_count": values["reviewed"],
                 "valid_source_count": values["valid"],
                 "assisted_valid_source_ratio": (
-                    values["valid"] / values["reviewed"]
-                    if values["reviewed"]
-                    else None
+                    values["valid"] / values["reviewed"] if values["reviewed"] else None
                 ),
             }
             for category, values in sorted(category_counts.items())
@@ -216,7 +210,7 @@ def summarize_reviews(reviews: list[dict[str, Any]]) -> dict[str, Any]:
             "Citation presence is a reproducible proxy for relevance and support; "
             "the source page was not semantically verified claim by claim.",
             "Duplicate detection covers the frozen canonical-URL sample only.",
-            "Only the 24 successful runs in two categories produced sources.",
+            "Only sources sampled from successful runs were reviewed.",
         ],
     }
 
@@ -225,10 +219,7 @@ def write_jsonl(path: Path, records: list[dict[str, Any]]) -> None:
     """Write a deterministic JSONL artifact."""
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
-        "".join(
-            json.dumps(record, ensure_ascii=False) + "\n"
-            for record in records
-        ),
+        "".join(json.dumps(record, ensure_ascii=False) + "\n" for record in records),
         encoding="utf-8",
     )
 

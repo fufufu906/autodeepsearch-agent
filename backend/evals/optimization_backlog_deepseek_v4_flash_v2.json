@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "items": [
+    {
+      "rank": 1,
+      "priority": "P0",
+      "title": "修复搜索空结果与最终报告降级路径",
+      "impact": "high",
+      "effort": "medium",
+      "evidence": "两组均有5次严格失败，search_empty与unknown仍是主要错误码"
+    },
+    {
+      "rank": 2,
+      "priority": "P0",
+      "title": "使用单调时钟并记录主机睡眠/恢复",
+      "impact": "high",
+      "effort": "small",
+      "evidence": "5次墙钟耗时超过1800秒并污染原始均值"
+    },
+    {
+      "rank": 3,
+      "priority": "P1",
+      "title": "改进引用落点与官方来源排序",
+      "impact": "high",
+      "effort": "medium",
+      "evidence": "可访问率约80%，但辅助引用有效代理仅18.41%至28.36%"
+    },
+    {
+      "rank": 4,
+      "priority": "P1",
+      "title": "完善错误分类和重试边界",
+      "impact": "medium",
+      "effort": "small",
+      "evidence": "两组仍分别记录4和6个unknown错误"
+    },
+    {
+      "rank": 5,
+      "priority": "P2",
+      "title": "补充人工逐页来源复核",
+      "impact": "medium",
+      "effort": "large",
+      "evidence": "当前402条抽检均为Codex辅助标注，human_verified=false"
+    },
+    {
+      "rank": 6,
+      "priority": "P2",
+      "title": "补齐模型价格并建立费用基线",
+      "impact": "medium",
+      "effort": "small",
+      "evidence": "真实Token覆盖67/72与69/72，但费用字段仍为空"
+    }
+  ]
+}

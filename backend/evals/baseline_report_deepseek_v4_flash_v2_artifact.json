@@ -1,0 +1,490 @@
+{
+  "surface": "report",
+  "manifest": {
+    "version": 1,
+    "surface": "report",
+    "title": "AutoDeepSearch Agent DeepSeek v4 Flash 对照评测",
+    "description": "144次正式运行、并发敏感性分析、来源审计与优化清单。",
+    "generatedAt": "2026-08-11T15:56:16+08:00",
+    "sources": [
+      {
+        "id": "comparison",
+        "label": "DeepSeek v4 Flash 对照评测清单",
+        "path": "backend/evals/baseline_comparison_deepseek_v4_flash_v2.json",
+        "query": {
+          "description": "读取冻结对照清单中的原始指标、配对敏感性指标与来源审计汇总。",
+          "engine": "duckdb",
+          "language": "sql",
+          "sql": "SELECT raw, paired_sensitivity, source_audit FROM read_json_auto('backend/evals/baseline_comparison_deepseek_v4_flash_v2.json');",
+          "filters": [
+            "保留全部144次原始结果",
+            "敏感性阈值为墙钟耗时大于1800秒"
+          ],
+          "metric_definitions": [
+            "严格完成率 = 成功运行数 / 72",
+            "耗时下降 = 1 - 并发耗时 / 串行耗时"
+          ],
+          "tables_used": [
+            "backend/evals/baseline_comparison_deepseek_v4_flash_v2.json"
+          ]
+        }
+      },
+      {
+        "id": "backlog",
+        "label": "优化清单",
+        "path": "backend/evals/optimization_backlog_deepseek_v4_flash_v2.json",
+        "query": {
+          "description": "按影响优先、工作量其次读取优化项。",
+          "engine": "duckdb",
+          "language": "sql",
+          "sql": "SELECT item.rank, item.priority, item.title, item.evidence FROM read_json_auto('backend/evals/optimization_backlog_deepseek_v4_flash_v2.json'), UNNEST(items) AS t(item) ORDER BY item.rank;",
+          "filters": [
+            "仅包含本轮正式基线证据支持的优化项"
+          ],
+          "tables_used": [
+            "backend/evals/optimization_backlog_deepseek_v4_flash_v2.json"
+          ]
+        }
+      }
+    ],
+    "cards": [
+      {
+        "id": "completion",
+        "dataset": "headline",
+        "sourceId": "comparison",
+        "description": "串行与并发严格成功标准一致。",
+        "metrics": [
+          {
+            "label": "两组完成率",
+            "field": "concurrent_completion_rate",
+            "format": "percent"
+          }
+        ]
+      },
+      {
+        "id": "average_gain",
+        "dataset": "headline",
+        "sourceId": "comparison",
+        "description": "排除5个主机休眠污染配对后的67对敏感性分析。",
+        "metrics": [
+          {
+            "label": "平均耗时下降",
+            "field": "paired_average_reduction",
+            "format": "percent"
+          }
+        ]
+      },
+      {
+        "id": "p95_gain",
+        "dataset": "headline",
+        "sourceId": "comparison",
+        "description": "nearest-rank P95，仅为小样本基线。",
+        "metrics": [
+          {
+            "label": "P95下降",
+            "field": "paired_p95_reduction",
+            "format": "percent"
+          }
+        ]
+      }
+    ],
+    "charts": [
+      {
+        "id": "category_latency",
+        "title": "各类别平均耗时",
+        "subtitle": "67个未受主机休眠污染的配对；单位：秒。",
+        "type": "bar",
+        "dataset": "category_latency",
+        "sourceId": "comparison",
+        "encodings": {
+          "x": {
+            "field": "category_label",
+            "type": "nominal",
+            "label": "类别"
+          },
+          "y": {
+            "field": "average_duration_seconds",
+            "type": "quantitative",
+            "label": "平均耗时（秒）"
+          },
+          "color": {
+            "field": "mode",
+            "type": "nominal",
+            "label": "模式"
+          },
+          "tooltip": [
+            {
+              "field": "pair_count",
+              "type": "quantitative"
+            }
+          ]
+        },
+        "xAxisTitle": "问题类别",
+        "yAxisTitle": "平均耗时（秒）",
+        "maxRows": 12
+      },
+      {
+        "id": "source_status",
+        "title": "来源HTTP检查状态",
+        "subtitle": "成功运行产生的URL按运行分别计数。",
+        "type": "bar",
+        "dataset": "source_status",
+        "sourceId": "comparison",
+        "encodings": {
+          "x": {
+            "field": "status",
+            "type": "nominal",
+            "label": "状态"
+          },
+          "y": {
+            "field": "count",
+            "type": "quantitative",
+            "label": "URL检查数"
+          },
+          "color": {
+            "field": "mode",
+            "type": "nominal",
+            "label": "模式"
+          }
+        },
+        "xAxisTitle": "HTTP状态",
+        "yAxisTitle": "URL检查数",
+        "maxRows": 16
+      }
+    ],
+    "tables": [
+      {
+        "id": "backlog_table",
+        "title": "下一阶段优化清单",
+        "subtitle": "按影响优先、工作量其次排序。",
+        "dataset": "backlog",
+        "sourceId": "backlog",
+        "defaultSort": {
+          "field": "rank",
+          "direction": "asc"
+        },
+        "density": "dense",
+        "columns": [
+          {
+            "field": "rank",
+            "label": "顺序",
+            "type": "number"
+          },
+          {
+            "field": "priority",
+            "label": "优先级",
+            "type": "text"
+          },
+          {
+            "field": "title",
+            "label": "优化项",
+            "type": "text"
+          },
+          {
+            "field": "evidence",
+            "label": "证据",
+            "type": "text"
+          }
+        ]
+      }
+    ],
+    "blocks": [
+      {
+        "id": "title",
+        "type": "markdown",
+        "body": "# AutoDeepSearch Agent DeepSeek v4 Flash 对照评测"
+      },
+      {
+        "id": "summary",
+        "type": "markdown",
+        "sourceId": "comparison",
+        "body": "## 技术摘要\n\n串行与并发均有67/72次严格成功，完成率93.06%。原始并发均值受3次主机休眠污染；透明排除任一侧超过1800秒的5个配对后，并发在60/67对中更快，平均耗时下降39.2%、P95下降42.0%。敏感性分析不替代144次原始结果。"
+      },
+      {
+        "id": "metrics",
+        "type": "metric-strip",
+        "cardIds": [
+          "completion",
+          "average_gain",
+          "p95_gain"
+        ]
+      },
+      {
+        "id": "scope",
+        "type": "markdown",
+        "sourceId": "comparison",
+        "body": "## 范围、数据与指标\n\n24道冻结问题覆盖6类，3次重复，串行与并发各72次。严格成功要求至少3个子任务、80%以上完成、非空final_report以及done事件。失败记录参与完成率和原始耗时统计。"
+      },
+      {
+        "id": "latency_text",
+        "type": "markdown",
+        "sourceId": "comparison",
+        "body": "## 并发耗时证据\n\n67对敏感性样本中，串行平均181.460秒，并发平均110.377秒。六个类别的平均耗时均下降，但外部服务时间窗口不同，不能解释为生产SLA。"
+      },
+      {
+        "id": "latency_chart",
+        "type": "chart",
+        "chartId": "category_latency"
+      },
+      {
+        "id": "source_text",
+        "type": "markdown",
+        "body": "## 来源质量\n\n串行与并发可访问率分别为79.09%和80.31%。403/429可能来自反爬或限流。每组201条辅助抽样的引用落点代理指标分别为28.36%和18.41%，human_verified=false，不是人工语义有效率。"
+      },
+      {
+        "id": "source_chart",
+        "type": "chart",
+        "chartId": "source_status"
+      },
+      {
+        "id": "limitations",
+        "type": "markdown",
+        "sourceId": "comparison",
+        "body": "## 方法、局限与稳健性\n\n原始指标保留全部144次运行。只有耗时敏感性分析排除墙钟超过1800秒的5个配对。P95是小规模评测指标；来源可访问不等于支持观点；费用因缺少验证定价保持为空。"
+      },
+      {
+        "id": "next",
+        "type": "markdown",
+        "body": "## 建议与后续问题\n\n先修复搜索空结果、报告降级与休眠识别，再改善引用落点、官方来源排序和错误分类。后续需要人工逐页复核来源，并在稳定常开主机上复跑独立基线。"
+      },
+      {
+        "id": "backlog",
+        "type": "table",
+        "tableId": "backlog_table"
+      }
+    ]
+  },
+  "snapshot": {
+    "version": 1,
+    "generatedAt": "2026-08-11T15:56:16+08:00",
+    "status": "ready",
+    "datasets": {
+      "headline": [
+        {
+          "serial_completion_rate": 0.9305555555555556,
+          "concurrent_completion_rate": 0.9305555555555556,
+          "paired_average_reduction": 0.39173001830429544,
+          "paired_p95_reduction": 0.4203969373487
+        }
+      ],
+      "category_latency": [
+        {
+          "category": "technology",
+          "category_label": "技术对比",
+          "mode": "串行",
+          "pair_count": 11,
+          "average_duration_seconds": 180.49
+        },
+        {
+          "category": "technology",
+          "category_label": "技术对比",
+          "mode": "并发",
+          "pair_count": 11,
+          "average_duration_seconds": 111.749
+        },
+        {
+          "category": "technology_trend",
+          "category_label": "技术动态",
+          "mode": "串行",
+          "pair_count": 9,
+          "average_duration_seconds": 159.319
+        },
+        {
+          "category": "technology_trend",
+          "category_label": "技术动态",
+          "mode": "并发",
+          "pair_count": 9,
+          "average_duration_seconds": 91.67
+        },
+        {
+          "category": "product_research",
+          "category_label": "产品调研",
+          "mode": "串行",
+          "pair_count": 12,
+          "average_duration_seconds": 223.588
+        },
+        {
+          "category": "product_research",
+          "category_label": "产品调研",
+          "mode": "并发",
+          "pair_count": 12,
+          "average_duration_seconds": 114.713
+        },
+        {
+          "category": "academic_research",
+          "category_label": "学术研究",
+          "mode": "串行",
+          "pair_count": 11,
+          "average_duration_seconds": 159.85
+        },
+        {
+          "category": "academic_research",
+          "category_label": "学术研究",
+          "mode": "并发",
+          "pair_count": 11,
+          "average_duration_seconds": 105.3
+        },
+        {
+          "category": "business_analysis",
+          "category_label": "商业分析",
+          "mode": "串行",
+          "pair_count": 12,
+          "average_duration_seconds": 210.456
+        },
+        {
+          "category": "business_analysis",
+          "category_label": "商业分析",
+          "mode": "并发",
+          "pair_count": 12,
+          "average_duration_seconds": 138.93
+        },
+        {
+          "category": "fact_check",
+          "category_label": "事实核查",
+          "mode": "串行",
+          "pair_count": 12,
+          "average_duration_seconds": 147.638
+        },
+        {
+          "category": "fact_check",
+          "category_label": "事实核查",
+          "mode": "并发",
+          "pair_count": 12,
+          "average_duration_seconds": 94.911
+        }
+      ],
+      "source_status": [
+        {
+          "mode": "串行",
+          "status": "200",
+          "count": 1038
+        },
+        {
+          "mode": "串行",
+          "status": "202",
+          "count": 6
+        },
+        {
+          "mode": "串行",
+          "status": "403",
+          "count": 248
+        },
+        {
+          "mode": "串行",
+          "status": "404",
+          "count": 1
+        },
+        {
+          "mode": "串行",
+          "status": "429",
+          "count": 18
+        },
+        {
+          "mode": "串行",
+          "status": "999",
+          "count": 3
+        },
+        {
+          "mode": "串行",
+          "status": "transport_error",
+          "count": 6
+        },
+        {
+          "mode": "并发",
+          "status": "200",
+          "count": 1028
+        },
+        {
+          "mode": "并发",
+          "status": "202",
+          "count": 8
+        },
+        {
+          "mode": "并发",
+          "status": "403",
+          "count": 226
+        },
+        {
+          "mode": "并发",
+          "status": "404",
+          "count": 1
+        },
+        {
+          "mode": "并发",
+          "status": "429",
+          "count": 17
+        },
+        {
+          "mode": "并发",
+          "status": "460",
+          "count": 1
+        },
+        {
+          "mode": "并发",
+          "status": "500",
+          "count": 2
+        },
+        {
+          "mode": "并发",
+          "status": "999",
+          "count": 1
+        },
+        {
+          "mode": "并发",
+          "status": "transport_error",
+          "count": 6
+        }
+      ],
+      "backlog": [
+        {
+          "rank": 1,
+          "priority": "P0",
+          "title": "修复搜索空结果与最终报告降级路径",
+          "impact": "high",
+          "effort": "medium",
+          "evidence": "两组均有5次严格失败，search_empty与unknown仍是主要错误码"
+        },
+        {
+          "rank": 2,
+          "priority": "P0",
+          "title": "使用单调时钟并记录主机睡眠/恢复",
+          "impact": "high",
+          "effort": "small",
+          "evidence": "5次墙钟耗时超过1800秒并污染原始均值"
+        },
+        {
+          "rank": 3,
+          "priority": "P1",
+          "title": "改进引用落点与官方来源排序",
+          "impact": "high",
+          "effort": "medium",
+          "evidence": "可访问率约80%，但辅助引用有效代理仅18.41%至28.36%"
+        },
+        {
+          "rank": 4,
+          "priority": "P1",
+          "title": "完善错误分类和重试边界",
+          "impact": "medium",
+          "effort": "small",
+          "evidence": "两组仍分别记录4和6个unknown错误"
+        },
+        {
+          "rank": 5,
+          "priority": "P2",
+          "title": "补充人工逐页来源复核",
+          "impact": "medium",
+          "effort": "large",
+          "evidence": "当前402条抽检均为Codex辅助标注，human_verified=false"
+        },
+        {
+          "rank": 6,
+          "priority": "P2",
+          "title": "补齐模型价格并建立费用基线",
+          "impact": "medium",
+          "effort": "small",
+          "evidence": "真实Token覆盖67/72与69/72，但费用字段仍为空"
+        }
+      ]
+    }
+  }
+}
