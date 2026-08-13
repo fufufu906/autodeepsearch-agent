@@ -199,8 +199,6 @@ npm run dev
 
 ---
 
-*Developed with ❤️ by Cui Yongkang © 2026*
-
 ```
 
 ```
