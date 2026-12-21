@@ -1,0 +1,7 @@
+case,plan_pct,evidence_required,retrieved,selected,delivered,required_items,legacy_full,prefix_full,structured_full
+D01,70,4,4,4,4,6,5,5,6
+V01,100,3,3,3,3,4,4,4,4
+N01,100,4,2,2,2,4,4,4,4
+T01,100,5,5,5,5,5,5,5,5
+A01,100,5,3,3,3,6,6,5,6
+P01,85,5,4,4,4,5,4,5,5
