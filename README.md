@@ -8,6 +8,8 @@
 
 给出一个研究问题，系统会拆分任务、并行检索、汇总证据并生成报告。FastAPI 通过 SSE 将任务进度和报告片段推送到 Vue 页面。
 
+**[Agent Evaluation · 两个项目的评分代码、完整案例与可视化报告](https://github.com/fufufu906/Agent-Evaluation)**
+
 [查看评测设计](evaluation/README.md) · [六题数据](evaluation/research.csv) · [复算指标](evaluation/recompute.py) · [独立案例：开票 Agent](evaluation/invoice.md)
 
 ## Agent 评测
